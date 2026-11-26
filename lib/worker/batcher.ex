@@ -2028,7 +2028,7 @@ defmodule BorsNG.Worker.Batcher do
   end
 
   defp patch_preflight(repo_conn, patch, {:ok, toml}) do
-    Delegation.reconcile_default_expiry(patch, toml.delegation_default_expiry_sec)
+    Delegation.reconcile_default_expiry(patch)
 
     with {:ok, labels} <- GitHub.get_labels(repo_conn, patch.pr_xref),
          {:ok, block_check} <- block_check(repo_conn, patch, labels, toml),

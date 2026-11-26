@@ -71,6 +71,18 @@ defmodule BorsNG.Database.Context.Delegation do
   end
 
   @doc """
+  `reconcile_default_expiry/2` with the default of the patch's base branch,
+  where a delegation's configuration comes from. Reads it only for a patch
+  with a delegation that has no expiry.
+  """
+  def reconcile_default_expiry(%Patch{} = patch) do
+    forever =
+      from(d in UserPatchDelegation, where: d.patch_id == ^patch.id and is_nil(d.expires_at))
+
+    if Repo.exists?(forever), do: backfill_patch(patch), else: []
+  end
+
+  @doc """
   Retroactively stamp `expires_at` on the forever-delegations of an open
   patch, using the `default_expiry_sec` observed in `bors.toml`.
 
@@ -268,9 +280,10 @@ defmodule BorsNG.Database.Context.Delegation do
     project = Repo.get!(Project, patch.project_id)
     conn = Project.installation_connection(project.repo_xref, Repo)
 
-    # Sweep-time read: a slightly stale default-expiry config self-corrects on
-    # the next sweep, and the eager command/preflight path always reads fresh,
-    # so the cache is safe here and spares the sweep a per-patch GitHub read.
+    # A read for the sweep and the batcher's preflight: a slightly stale
+    # default-expiry config self-corrects on the next sweep, and `bors d+`
+    # always reads fresh, so the cache is safe here and spares the sweep a
+    # per-patch GitHub read.
     case GetBorsToml.get_cached(conn, patch.into_branch) do
       {:ok, toml} -> reconcile_default_expiry(patch, toml.delegation_default_expiry_sec)
       {:error, _} -> []
