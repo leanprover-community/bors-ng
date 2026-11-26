@@ -224,7 +224,7 @@ defmodule BorsNG.WebhookController do
     repo_xref = conn.body_params["repository"]["id"]
     project = Repo.get_by!(Project, repo_xref: repo_xref)
     pr = BorsNG.GitHub.Pr.from_json!(conn.body_params["pull_request"])
-    patch = Syncer.sync_patch(project.id, pr)
+    patch = sync_pr(project, pr, conn.body_params["action"])
 
     do_webhook_pr(conn, %{
       action: conn.body_params["action"],
@@ -290,7 +290,7 @@ defmodule BorsNG.WebhookController do
         comment: comment,
         pr_xref: conn.body_params["pull_request"]["number"],
         pr: pr,
-        patch: Syncer.sync_patch(project.id, pr)
+        patch: sync_pr(project, pr, nil)
       }
       |> Command.run()
     end
@@ -320,7 +320,7 @@ defmodule BorsNG.WebhookController do
         comment: comment,
         pr_xref: conn.body_params["pull_request"]["number"],
         pr: pr,
-        patch: Syncer.sync_patch(project.id, pr)
+        patch: sync_pr(project, pr, nil)
       }
       |> Command.run()
     end
@@ -413,6 +413,46 @@ defmodule BorsNG.WebhookController do
   def do_webhook(_conn, "github", event) do
     Logger.info(["WebhookController: Got unknown GitHub event: ", event])
     :unknown
+  end
+
+  # Stores the pull request as the event has it, head included. A head that
+  # moved is a push, whatever the event: the `synchronize` that reported it
+  # may never have been handled (GitHub does not redeliver a failed delivery
+  # by itself), and the batcher's check at staging compares the live head
+  # with this row, so a new head stored here goes with a push's cancel. The
+  # events that cancel by themselves are left to do so, and say what they
+  # say.
+  defp sync_pr(project, pr, action) do
+    stored = Repo.get_by(Patch, project_id: project.id, pr_xref: pr.number)
+    patch = Syncer.sync_patch(project.id, pr)
+
+    if action not in ["synchronize", "closed", "converted_to_draft"] and
+         stored != nil and stored.commit not in [nil, patch.commit] do
+      Logger.warning(
+        "WebhookController: PR ##{pr.number} moved from #{inspect(stored.commit)} to " <>
+          "#{inspect(patch.commit)} with no synchronize (#{inspect(action)}); handling it as a push"
+      )
+
+      pushed(project, patch)
+    end
+
+    patch
+  end
+
+  # What a push does: cancel the patch's batch and try, and re-check its
+  # delegations against the new head.
+  defp pushed(project, patch) do
+    batcher = Batcher.Registry.get(project.id)
+    Batcher.cancel(batcher, patch.id, :push)
+    attemptor = Attemptor.Registry.get(project.id)
+    Attemptor.cancel(attemptor, patch.id)
+
+    # Fire-and-forget: revoke delegations whose author commits since delegation
+    # touch paths configured in bors.toml's [delegation] invalidate_on_paths.
+    # Runs after patch.commit is updated so it sees the new head.
+    Task.Supervisor.start_child(BorsNG.Worker.Syncer.Supervisor, fn ->
+      DelegationInvalidator.invalidate_for_patch(patch.id)
+    end)
   end
 
   def do_webhook_installation_sync(conn) do
@@ -520,19 +560,9 @@ defmodule BorsNG.WebhookController do
   end
 
   def do_webhook_pr(conn, %{action: "synchronize", project: pro, patch: p}) do
-    batcher = Batcher.Registry.get(pro.id)
-    Batcher.cancel(batcher, p.id, :push)
-    attemptor = Attemptor.Registry.get(pro.id)
-    Attemptor.cancel(attemptor, p.id)
     commit = conn.body_params["pull_request"]["head"]["sha"]
-    Repo.update!(Patch.changeset(p, %{commit: commit}))
-
-    # Fire-and-forget: revoke delegations whose author commits since delegation
-    # touch paths configured in bors.toml's [delegation] invalidate_on_paths.
-    # Runs after patch.commit is updated so it sees the new head.
-    Task.Supervisor.start_child(BorsNG.Worker.Syncer.Supervisor, fn ->
-      DelegationInvalidator.invalidate_for_patch(p.id)
-    end)
+    p = Repo.update!(Patch.changeset(p, %{commit: commit}))
+    pushed(pro, p)
   end
 
   def do_webhook_pr(conn, %{action: "edited", project: project, patch: patch}) do

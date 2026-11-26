@@ -210,21 +210,25 @@ defmodule BorsNG.ApprovedHeadTest do
     body = %{
       "repository" => %{"id" => @repo},
       "action" => action,
-      "pull_request" => %{
-        "number" => 1,
-        "title" => "T",
-        "body" => "B",
-        "state" => state,
-        "draft" => false,
-        "base" => %{"ref" => "master", "repo" => %{"id" => @repo}},
-        "head" => %{"sha" => head, "ref" => "feature", "repo" => %{"id" => @repo}},
-        "merged_at" => nil,
-        "mergeable" => true,
-        "user" => %{"id" => 203, "login" => "pr_author", "avatar_url" => "U"}
-      }
+      "pull_request" => pr_event_body(head, state)
     }
 
     webhook("pull_request", body)
+  end
+
+  defp pr_event_body(head, state) do
+    %{
+      "number" => 1,
+      "title" => "T",
+      "body" => "B",
+      "state" => state,
+      "draft" => false,
+      "base" => %{"ref" => "master", "repo" => %{"id" => @repo}},
+      "head" => %{"sha" => head, "ref" => "feature", "repo" => %{"id" => @repo}},
+      "merged_at" => nil,
+      "mergeable" => true,
+      "user" => %{"id" => 203, "login" => "pr_author", "avatar_url" => "U"}
+    }
   end
 
   defp push(head), do: assert(200 == pr_event("synchronize", head).status)
@@ -752,6 +756,78 @@ defmodule BorsNG.ApprovedHeadTest do
   test "the new replies cannot be parsed as commands" do
     for msg <- [@head_moved] do
       assert [] == Command.parse(msg), msg
+    end
+  end
+
+  describe "a head that moves without a push" do
+    test "an edited event carrying h2 is handled as a push: the queued patch is cancelled",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      put_mock(h1: @build_toml, h2: @build_toml)
+      say(reviewer, "bors r+")
+      settle(proj)
+      assert %{reviewer: "reviewer"} = queued_link(patch)
+
+      live_head(@h2)
+      assert 200 == pr_event("edited", @h2).status
+      settle(proj)
+
+      assert nil == queued_link(patch)
+      assert Message.generate_message({:canceled, :failed, :push}) in comments()
+      poll_batcher(proj)
+      assert branch("staging") == ""
+      assert branch("master") == "ini"
+    end
+
+    test "an edited event at the same head leaves the queue alone",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      put_mock(h1: @build_toml, h2: @build_toml)
+      say(reviewer, "bors r+")
+      settle(proj)
+
+      assert 200 == pr_event("edited", @h1).status
+      settle(proj)
+
+      assert %{reviewer: "reviewer", patch: %{commit: @h1}} = queued_link(patch)
+      assert build(proj, :ok) == "ini" <> @h1
+    end
+
+    test "an edited event carrying h2 re-checks a delegation, as a push does",
+         %{proj: proj, patch: patch, author: delegate} do
+      put_mock(h1: @build_toml, h2: @build_toml)
+      delegate!(delegate, patch)
+
+      live_head(@h2)
+      assert 200 == pr_event("edited", @h2).status
+      settle(proj)
+
+      assert [] == delegations()
+      assert commented?("Delegation for @pr_author revoked")
+    end
+
+    test "a review event carrying h2 is handled as a push",
+         %{proj: proj, patch: patch, reviewer: reviewer, member: member} do
+      put_mock(h1: @build_toml, h2: @build_toml)
+      say(reviewer, "bors r+")
+      settle(proj)
+      assert %{} = queued_link(patch)
+
+      live_head(@h2)
+
+      body = %{
+        "repository" => %{"id" => @repo},
+        "action" => "submitted",
+        "review" => %{
+          "body" => "Looks fine.",
+          "user" => %{"id" => member.user_xref, "login" => member.login, "avatar_url" => "U"}
+        },
+        "pull_request" => pr_event_body(@h2, "open")
+      }
+
+      assert 200 == webhook("pull_request_review", body).status
+      settle(proj)
+
+      assert nil == queued_link(patch)
+      assert Repo.get!(Patch, patch.id).commit == @h2
     end
   end
 end
