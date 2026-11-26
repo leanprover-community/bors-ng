@@ -1159,9 +1159,12 @@ defmodule BorsNG.Command do
     run(c, {:activate_by, c.commenter.login})
   end
 
+  # The head this command saw, which a delegate's gate checked and the log
+  # records: a push since then leaves the patch unqueued rather than queue
+  # commits nobody approved.
   def run(c, {:activate_by, username}) do
     batcher = Batcher.Registry.get(c.project.id)
-    Batcher.reviewed(batcher, c.patch.id, username)
+    Batcher.reviewed(batcher, c.patch.id, username, c.patch.commit)
   end
 
   def run(c, {:set_is_single, is_single}) do

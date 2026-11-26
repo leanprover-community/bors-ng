@@ -53,8 +53,14 @@ defmodule BorsNG.Worker.Batcher do
     GenServer.start_link(__MODULE__, project_id)
   end
 
-  def reviewed(pid, patch_id, reviewer) when is_integer(patch_id) do
-    GenServer.cast(pid, {:reviewed, patch_id, reviewer})
+  @doc """
+  Queues the pull request under `reviewer`'s approval of `commit`, the head
+  the approval was given at (and, for a delegate, checked against the
+  delegation's paths). A push since then leaves it unqueued: the new commits
+  were not approved, as a push cancels a patch already queued.
+  """
+  def reviewed(pid, patch_id, reviewer, commit) when is_integer(patch_id) do
+    GenServer.cast(pid, {:reviewed, patch_id, reviewer, commit})
   end
 
   # Casts, not calls: no caller uses a reply, and a call would block the
@@ -180,7 +186,14 @@ defmodule BorsNG.Worker.Batcher do
     end
   end
 
-  def do_handle_cast({:reviewed, patch_id, reviewer}, _project_id) do
+  # A cast from before `reviewed/4` (in flight across a deploy) names no
+  # commit, and queues the head as it is.
+  def do_handle_cast({:reviewed, patch_id, reviewer}, project_id) do
+    patch = Repo.get!(Patch, patch_id)
+    do_handle_cast({:reviewed, patch_id, reviewer, patch.commit}, project_id)
+  end
+
+  def do_handle_cast({:reviewed, patch_id, reviewer, commit}, _project_id) do
     case Repo.get(Patch.all(:awaiting_review), patch_id) do
       nil ->
         # Patch exists (otherwise, no ID), but is not awaiting review
@@ -190,6 +203,16 @@ defmodule BorsNG.Worker.Batcher do
         project
         |> get_repo_conn()
         |> send_message([patch], :already_running_review)
+
+      # Pushed to since the approval: the push's own cancel found nothing to
+      # cancel, since this cast had not arrived. The gate that a delegate's
+      # approval met checked `commit`, not this head.
+      %Patch{commit: head} = patch when head != commit ->
+        Logger.info("Patch #{patch.id} moved from #{commit} to #{head} after its approval")
+
+        Repo.get!(Project, patch.project_id)
+        |> get_repo_conn()
+        |> send_message([patch], :approval_head_moved)
 
       patch ->
         # Patch exists and is awaiting review
