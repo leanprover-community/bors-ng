@@ -36,6 +36,26 @@ defmodule BorsNG.Database.Context.Logging do
     |> find_replayable_cmd()
   end
 
+  @doc """
+  The last approval (`bors r+`, `bors r=`) or withdrawal (`bors r-`) logged
+  for the patch: `{:approved, commit}`, with the head it was given at (nil
+  for one logged before bors recorded heads), `:withdrawn`, or nil if there
+  is neither.
+  """
+  @spec last_approval(Patch.t()) :: {:approved, binary | nil} | :withdrawn | nil
+  def last_approval(%Patch{id: id}) do
+    from(l in Log)
+    |> where([l], l.patch_id == ^id)
+    |> order_by([l], desc: l.updated_at, desc: l.id)
+    |> Repo.all()
+    |> Enum.find_value(fn
+      %Log{cmd: :deactivate} -> :withdrawn
+      %Log{cmd: :activate, commit: commit} -> {:approved, commit}
+      %Log{cmd: {:activate_by, _}, commit: commit} -> {:approved, commit}
+      _ -> nil
+    end)
+  end
+
   # Walk the command history from most recent to oldest.
   # - Return {:activate} / {:try, _} immediately — these are replayable.
   # - Return nil on :deactivate / :try_cancel — the last intent was to stop;

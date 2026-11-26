@@ -214,8 +214,11 @@ This is deliberate:
   path-based revocation only triggers on a push, and a push already cancels
   the in-flight batch (the `synchronize` handler) or drops the held bundle
   approval (the batcher's cancel path), so re-approval after the push goes
-  back through the fail-closed gate. `bors retry` does not replay an approval
-  at a head pushed since it was given (see above).
+  back through the fail-closed gate. An approval still waiting to be queued
+  (the batcher's prerun poll, while a PR status is pending or a read has
+  failed) is in no batch for the push to cancel: the poll compares the head
+  with the one the wait began at, and a push ends the wait. `bors retry` does
+  not replay an approval at a head pushed since it was given (see above).
 - Any reviewer can retract a standing approval at any time with `bors r-`.
 - The residual cases — manual `delegate-`, timed expiry — are administrative:
   the delegate was entitled when they approved.
