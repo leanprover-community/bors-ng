@@ -173,6 +173,25 @@ rationale. The advisory `invalidate_on_paths` lint deliberately stays on the
 short budget: its reads (`get_repo_tree`, `get_pr_comments`) only gate a
 cosmetic warning, so a failure just skips it.
 
+### On a try — the same gate (fail-closed)
+
+A delegation makes its holder a member of the pull request, and a member may
+`bors try`. A try builds the head on the trying branch, so it meets the gate
+that an approval meets: before a `bors try` from someone whose standing comes
+only from a delegation (not a project member or reviewer), `verify_for_try/2`
+runs the merge-time check against `patch.commit`, with the same revocation
+and the same fail-closed refusal. The attemptor then builds only that commit:
+if the head has moved by the time it starts the try, it does not start it.
+
+### `bors retry`
+
+`bors retry` needs only member standing, and repeats the last approval or try
+in the name of whoever gave it. The log records the head each command was
+given at, and an approval is replayed only at that head: after a push, a
+retry cannot restore the approval the push cancelled, and the new head needs
+a fresh `r+`, which goes through the gate. A replayed try is asked for by
+whoever retries, and meets the gate a `bors try` from them would.
+
 ### After approval — standing approvals are not re-checked
 
 The merge-time gate runs when the `r+` is issued. What that `r+` produces is a
@@ -192,7 +211,8 @@ This is deliberate:
   path-based revocation only triggers on a push, and a push already cancels
   the in-flight batch (the `synchronize` handler) or drops the held bundle
   approval (the batcher's cancel path), so re-approval after the push goes
-  back through the fail-closed gate.
+  back through the fail-closed gate. `bors retry` does not replay an approval
+  at a head pushed since it was given (see above).
 - Any reviewer can retract a standing approval at any time with `bors r-`.
 - The residual cases — manual `delegate-`, timed expiry — are administrative:
   the delegate was entitled when they approved.

@@ -5,14 +5,29 @@ defmodule BorsNG.Database.Context.Logging do
 
   use BorsNG.Database.Context
 
+  # Records the pull request's head with the command: `bors retry` replays an
+  # approval only at the head it was given at.
   @spec log_cmd(Patch.t(), User.t(), BorsNG.Command.cmd()) :: :ok
   def log_cmd(patch, user, cmd) do
-    %Log{patch: patch, user: user, cmd: cmd}
+    %Log{patch: patch, user: user, cmd: cmd, commit: patch.commit}
     |> Repo.insert!()
   end
 
   @spec most_recent_cmd(Patch.t()) :: {User.t(), BorsNG.Command.cmd()} | nil
-  def most_recent_cmd(%Patch{id: id}) do
+  def most_recent_cmd(patch) do
+    case most_recent_replayable(patch) do
+      {user, cmd, _commit} -> {user, cmd}
+      nil -> nil
+    end
+  end
+
+  @doc """
+  The command `bors retry` would replay, who gave it, and the pull request's
+  head when they did (nil for a command logged before bors recorded heads).
+  """
+  @spec most_recent_replayable(Patch.t()) ::
+          {User.t(), BorsNG.Command.cmd(), binary | nil} | nil
+  def most_recent_replayable(%Patch{id: id}) do
     from(l in Log)
     |> where([l], l.patch_id == ^id)
     |> order_by([l], desc: l.updated_at, desc: l.id)
@@ -28,9 +43,9 @@ defmodule BorsNG.Database.Context.Logging do
   # - Skip :retry and all other commands (ping, delegate, priority, etc.).
   defp find_replayable_cmd([]), do: nil
 
-  defp find_replayable_cmd([%Log{cmd: cmd, user: user} | rest]) do
+  defp find_replayable_cmd([%Log{cmd: cmd, user: user, commit: commit} | rest]) do
     cond do
-      replayable?(cmd) -> {user, cmd}
+      replayable?(cmd) -> {user, cmd, commit}
       stop_search?(cmd) -> nil
       true -> find_replayable_cmd(rest)
     end

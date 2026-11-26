@@ -4162,7 +4162,7 @@ defmodule BorsNG.Worker.BatcherTest do
                },
                comments: %{
                  1 => [
-                   "Merge conflict.\n\nMerge or rebase `master` into this PR and resolve the conflict, then someone with permission can run `bors r+` or `bors retry`."
+                   "Merge conflict.\n\nMerge or rebase `master` into this PR and resolve the conflict, then someone with permission can run `bors r+`."
                  ]
                },
                statuses: %{"N" => %{"bors" => :error}, "iniN" => %{}},
@@ -6164,7 +6164,7 @@ defmodule BorsNG.Worker.BatcherTest do
                },
                comments: %{
                  1 => [
-                   "Build failed:\n  * ci\n\nFix if necessary, and then someone with permission can run `bors r+` or `bors retry`.",
+                   "Build failed:\n  * ci\n\nFix if necessary, and then someone with permission can run `bors r+`. If nothing was pushed, `bors retry` runs it again.",
                    "Build failed (retrying...):\n  * ci"
                  ],
                  2 => ["Build failed (retrying...):\n  * ci"]
@@ -6252,7 +6252,7 @@ defmodule BorsNG.Worker.BatcherTest do
                },
                comments: %{
                  1 => [
-                   "Build failed:\n  * ci\n\nFix if necessary, and then someone with permission can run `bors r+` or `bors retry`.",
+                   "Build failed:\n  * ci\n\nFix if necessary, and then someone with permission can run `bors r+`. If nothing was pushed, `bors retry` runs it again.",
                    "Build failed (retrying...):\n  * ci"
                  ],
                  2 => ["Build failed (retrying...):\n  * ci"]
@@ -6338,11 +6338,11 @@ defmodule BorsNG.Worker.BatcherTest do
                },
                comments: %{
                  1 => [
-                   "Build failed:\n  * ci\n\nFix if necessary, and then someone with permission can run `bors r+` or `bors retry`.",
+                   "Build failed:\n  * ci\n\nFix if necessary, and then someone with permission can run `bors r+`. If nothing was pushed, `bors retry` runs it again.",
                    "Build failed (retrying...):\n  * ci"
                  ],
                  2 => [
-                   "Build failed:\n  * ci\n\nFix if necessary, and then someone with permission can run `bors r+` or `bors retry`.",
+                   "Build failed:\n  * ci\n\nFix if necessary, and then someone with permission can run `bors r+`. If nothing was pushed, `bors retry` runs it again.",
                    "Build failed (retrying...):\n  * ci"
                  ]
                },
@@ -7321,7 +7321,7 @@ defmodule BorsNG.Worker.BatcherTest do
                },
                comments: %{
                  1 => [
-                   "Timed out.\n\nFix if necessary, and then someone with permission can run `bors r+` or `bors retry`.",
+                   "Timed out.\n\nFix if necessary, and then someone with permission can run `bors r+`. If nothing was pushed, `bors retry` runs it again.",
                    "This PR was included in a batch that timed out, it will be automatically retried"
                  ],
                  2 => [
@@ -7411,7 +7411,7 @@ defmodule BorsNG.Worker.BatcherTest do
                },
                comments: %{
                  1 => [
-                   "Timed out.\n\nFix if necessary, and then someone with permission can run `bors r+` or `bors retry`.",
+                   "Timed out.\n\nFix if necessary, and then someone with permission can run `bors r+`. If nothing was pushed, `bors retry` runs it again.",
                    "This PR was included in a batch that timed out, it will be automatically retried"
                  ],
                  2 => [
@@ -7503,11 +7503,11 @@ defmodule BorsNG.Worker.BatcherTest do
                },
                comments: %{
                  1 => [
-                   "Timed out.\n\nFix if necessary, and then someone with permission can run `bors r+` or `bors retry`.",
+                   "Timed out.\n\nFix if necessary, and then someone with permission can run `bors r+`. If nothing was pushed, `bors retry` runs it again.",
                    "This PR was included in a batch that timed out, it will be automatically retried"
                  ],
                  2 => [
-                   "Timed out.\n\nFix if necessary, and then someone with permission can run `bors r+` or `bors retry`.",
+                   "Timed out.\n\nFix if necessary, and then someone with permission can run `bors r+`. If nothing was pushed, `bors retry` runs it again.",
                    "This PR was included in a batch that timed out, it will be automatically retried"
                  ]
                },
