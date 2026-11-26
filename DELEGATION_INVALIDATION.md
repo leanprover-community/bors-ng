@@ -401,7 +401,12 @@ issued.
     here: at staging it compares the *live* head against `patch.commit`
     (`batcher.ex`) and refuses to merge a head that has moved, so the unverified
     push is dropped rather than merged. A later push (or re-`r+`) then re-gates
-    against the new head and self-heals.
+    against the new head and self-heals. Every `pull_request` event, and a
+    review, stores the head it carries, and the `:race` guard cannot tell a
+    head stored that way from one that was checked, so the webhook handles a
+    head that moved under any such event as a push (`sync_pr/3` in
+    `webhook_controller.ex`): it cancels the patch's batch and try and runs
+    the push-path invalidator.
 
   Because a merge requires the live head to equal the `patch.commit` the gate
   blessed — and a push also cancels any in-flight batch (`Batcher.cancel` in the
