@@ -151,11 +151,14 @@ immediately followed by `bors r+`. The merge-time gate closes this. At the
 `r+` authorization point in `lib/web/command.ex`, a **synchronous** check runs
 before the delegation permission is honored.
 
-It only ever needs to validate `patch.commit`, because the batcher refuses to
-merge anything else: at staging (`lib/worker/batcher.ex`) it fetches the live
-PR and treats `pr.head_sha != patch.commit` as a `:race`, dropping the patch
-rather than merging a moved head. So if the head advances after approval, the
-race guard blocks that batch and the new head goes through its own
+It only ever needs to validate `patch.commit` as the command read it, because
+the batcher queues and merges nothing else. The approval reaches the batcher
+with that head (`Batcher.reviewed/4`), and a patch pushed to while the gate
+called GitHub is not queued: the push's cancel finds nothing to cancel, so the
+batcher compares the heads itself. At staging (`lib/worker/batcher.ex`) it
+fetches the live PR and treats `pr.head_sha != patch.commit` as a `:race`,
+dropping the patch rather than merging a moved head. So if the head advances
+after approval, the batcher refuses it and the new head goes through its own
 `synchronize`.
 
 Unlike the push path, the merge gate **fails closed**: if it cannot verify the

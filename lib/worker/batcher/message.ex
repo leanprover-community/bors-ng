@@ -199,6 +199,10 @@ defmodule BorsNG.Worker.Batcher.Message do
     "This pull request is no longer linked. The approval it held for the bundle was discarded, so it needs a fresh `bors r+` to merge on its own."
   end
 
+  def generate_message(:approval_head_moved) do
+    "Not queued: this pull request was pushed to after it was approved, so bors did not queue the new commits. Approve them with `bors r+`."
+  end
+
   def generate_message(:try_head_moved) do
     "Not started: this pull request was pushed to after `bors try` was asked, so bors did not build the new commits. Run `bors try` again to build them."
   end
