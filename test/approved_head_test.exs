@@ -830,4 +830,29 @@ defmodule BorsNG.ApprovedHeadTest do
       assert Repo.get!(Patch, patch.id).commit == @h2
     end
   end
+
+  describe "the preflight and a delegation's expiry" do
+    test "stamps a forever-delegation from the base's bors.toml, not the head's",
+         %{proj: proj, patch: patch, reviewer: reviewer, author: author} do
+      # The base's default is a day; the head asks for the most bors allows.
+      ninety_days = 90 * 86_400
+
+      put_mock(
+        base: @base_toml <> "default_expiry_sec = 86400\n",
+        h1: @build_toml <> "[delegation]\ndefault_expiry_sec = #{ninety_days}\n"
+      )
+
+      Repo.insert!(%UserPatchDelegation{
+        user_id: author.id,
+        patch_id: patch.id,
+        delegated_at_commit: @h1
+      })
+
+      say(reviewer, "bors r+")
+      settle(proj)
+
+      [%{expires_at: expires_at}] = delegations()
+      assert NaiveDateTime.diff(expires_at, NaiveDateTime.utc_now()) in 86_000..86_400
+    end
+  end
 end
