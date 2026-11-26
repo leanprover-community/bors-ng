@@ -258,7 +258,7 @@ defmodule BorsNG.Worker.BatcherMessageTest do
 
   test "generate failure message" do
     expected_message =
-      "Build failed:\n  * stat\n\nFix if necessary, and then someone with permission can run `bors r+` or `bors retry`."
+      "Build failed:\n  * stat\n\nFix if necessary, and then someone with permission can run `bors r+`. If nothing was pushed, `bors retry` runs it again."
 
     example_statuses = [%{url: nil, identifier: "stat"}]
     actual_message = Message.generate_message({:failed, example_statuses})
@@ -274,7 +274,7 @@ defmodule BorsNG.Worker.BatcherMessageTest do
 
   test "generate conflict message" do
     expected_message =
-      "Merge conflict.\n\nMerge or rebase `main` into this PR and resolve the conflict, then someone with permission can run `bors r+` or `bors retry`."
+      "Merge conflict.\n\nMerge or rebase `main` into this PR and resolve the conflict, then someone with permission can run `bors r+`."
 
     actual_message = Message.generate_message({:conflict, :failed, "main"})
     assert expected_message == actual_message
@@ -311,7 +311,7 @@ defmodule BorsNG.Worker.BatcherMessageTest do
 
   test "generate timeout message" do
     expected_message =
-      "Timed out.\n\nFix if necessary, and then someone with permission can run `bors r+` or `bors retry`."
+      "Timed out.\n\nFix if necessary, and then someone with permission can run `bors r+`. If nothing was pushed, `bors retry` runs it again."
 
     actual_message = Message.generate_message({:timeout, :failed})
     assert expected_message == actual_message

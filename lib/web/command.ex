@@ -864,6 +864,15 @@ defmodule BorsNG.Command do
               DelegationInvalidator.verify_for_merge(c.patch, c.commenter) == :deny ->
             :ok
 
+          # The same gate for a `try` that relies on a delegation. A try builds
+          # the head on the trying branch, so it meets the gate that an
+          # approval meets, and does not wait for the push-path invalidator,
+          # which runs in the background and fails open. A comment that met
+          # the merge gate has had this check.
+          not merge_gate?(cmd_list) and Enum.any?(cmd_list, &try?/1) and
+              try_denied?(c) ->
+            :ok
+
           true ->
             cmd_list = resolve_delegation_logins(c, cmd_list)
             Enum.each(cmd_list, &run(c, &1))
@@ -880,6 +889,33 @@ defmodule BorsNG.Command do
   """
   def merge_gate?(cmd_list) do
     cmd_list |> Enum.reject(&hint?/1) |> required_permission_level() == :reviewer
+  end
+
+  defp try?({:try, _}), do: true
+  defp try?(_), do: false
+
+  # Whether the commenter's try is refused by the delegation gate, which
+  # explains a refusal on the pull request. A project member or reviewer may
+  # try anything; only someone whose standing on this pull request comes from
+  # a delegation is checked.
+  defp try_denied?(c) do
+    cond do
+      Permission.permission?(:project_member, c.commenter, c.patch) ->
+        false
+
+      DelegationInvalidator.verify_for_try(c.patch, c.commenter) == :deny ->
+        true
+
+      # The gate passes someone it finds no delegation to check. If the
+      # push-path invalidator revoked theirs after the permission check, they
+      # have no standing left to try with.
+      not Permission.permission?(:member, c.commenter, c.patch) ->
+        permission_denied(c)
+        true
+
+      true ->
+        false
+    end
   end
 
   # Looks up every login the delegation commands name before any of them
@@ -1207,8 +1243,10 @@ defmodule BorsNG.Command do
       |> GitHub.post_comment!(c.pr_xref, body)
     end
 
+    # The head this command saw, which the gate checked: a push since then
+    # leaves the try unstarted rather than building what nobody checked.
     attemptor = Attemptor.Registry.get(c.project.id)
-    Attemptor.tried(attemptor, c.patch.id, arguments)
+    Attemptor.tried(attemptor, c.patch.id, arguments, c.patch.commit)
   end
 
   def run(c, :try_cancel) do
@@ -1312,10 +1350,18 @@ defmodule BorsNG.Command do
     )
   end
 
+  # A retry repeats the last approval or try, in the name of whoever gave it,
+  # and needs only `:member` itself. So it repeats neither as more than it was:
+  #
+  # - An approval is of the head it was given at: a new head needs a new
+  #   `bors r+`, which meets the merge-time gate. A push already cancels the
+  #   approval's batch; this keeps a retry from restoring it.
+  # - A try is asked for now, by whoever retries, so it meets the delegation
+  #   gate a `bors try` from them would meet.
   def run(c, :retry) do
-    case Logging.most_recent_cmd(c.patch) do
-      {commenter, cmd} ->
-        run(%{c | commenter: commenter}, cmd)
+    case Logging.most_recent_replayable(c.patch) do
+      {commenter, cmd, commit} ->
+        replay(c, commenter, cmd, commit)
 
       nil ->
         c.project.repo_xref
@@ -1331,6 +1377,35 @@ defmodule BorsNG.Command do
       c.pr_xref,
       ~s/👊/
     )
+  end
+
+  # `approved_at` is nil for an approval logged before bors recorded heads:
+  # whether it was pushed to since cannot be told, so it is not replayed.
+  defp replay(c, approver, cmd, approved_at)
+       when cmd == :activate or (is_tuple(cmd) and elem(cmd, 0) == :activate_by) do
+    refusal =
+      cond do
+        is_nil(approved_at) -> {:retry_refused, :head_unknown}
+        approved_at != c.patch.commit -> {:retry_refused, :pushed_since, approved_at}
+        true -> nil
+      end
+
+    if refusal do
+      c.project.repo_xref
+      |> Project.installation_connection(Repo)
+      |> GitHub.post_comment!(c.pr_xref, Batcher.Message.generate_message(refusal))
+    else
+      run(%{c | commenter: approver}, cmd)
+    end
+  end
+
+  # `c.commenter` is whoever retries: the gate asks about them.
+  defp replay(c, commenter, {:try, _} = cmd, _commit) do
+    unless try_denied?(c) do
+      run(%{c | commenter: commenter}, cmd)
+    end
+
+    :ok
   end
 
   # `run/1` has already resolved the login, so this is a database hit.

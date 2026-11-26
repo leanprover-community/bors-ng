@@ -105,7 +105,7 @@ defmodule BorsNG.Worker.Batcher.Message do
   end
 
   def generate_message({:conflict, :failed, branch}) do
-    "Merge conflict.\n\nMerge or rebase `#{branch}` into this PR and resolve the conflict, then someone with permission can run `bors r+` or `bors retry`."
+    "Merge conflict.\n\nMerge or rebase `#{branch}` into this PR and resolve the conflict, then someone with permission can run `bors r+`."
   end
 
   def generate_message({:conflict, :retrying}) do
@@ -125,7 +125,7 @@ defmodule BorsNG.Worker.Batcher.Message do
   end
 
   def generate_message({:timeout, :failed}) do
-    "Timed out.\n\nFix if necessary, and then someone with permission can run `bors r+` or `bors retry`."
+    "Timed out.\n\nFix if necessary, and then someone with permission can run `bors r+`. If nothing was pushed, `bors retry` runs it again."
   end
 
   def generate_message({:timeout, :retrying}) do
@@ -197,6 +197,19 @@ defmodule BorsNG.Worker.Batcher.Message do
 
   def generate_message({:unlinked, :fresh_approval_needed}) do
     "This pull request is no longer linked. The approval it held for the bundle was discarded, so it needs a fresh `bors r+` to merge on its own."
+  end
+
+  def generate_message(:try_head_moved) do
+    "Not started: this pull request was pushed to after `bors try` was asked, so bors did not build the new commits. Run `bors try` again to build them."
+  end
+
+  # `bors retry` replays an approval only at the head it was given at.
+  def generate_message({:retry_refused, :pushed_since, approved_at}) do
+    ":-1: bors did not run `bors retry`: the approval it would repeat was given at #{approved_at}, and this pull request has been pushed to since. Approve the new commits with `bors r+`."
+  end
+
+  def generate_message({:retry_refused, :head_unknown}) do
+    ":-1: bors did not run `bors retry`: the approval it would repeat was given before bors recorded which commit an approval is for, so it cannot tell whether this pull request has been pushed to since. Approve it again with `bors r+`."
   end
 
   def generate_message(:try_ignores_bundle) do
@@ -561,7 +574,7 @@ defmodule BorsNG.Worker.Batcher.Message do
     case state do
       :failed ->
         body <>
-          "\n\nFix if necessary, and then someone with permission can run `bors r+` or `bors retry`."
+          "\n\nFix if necessary, and then someone with permission can run `bors r+`. If nothing was pushed, `bors retry` runs it again."
 
       :try_failed ->
         body <> "\n\nFix if necessary, and then run `bors try` again."

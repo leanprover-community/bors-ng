@@ -33,8 +33,14 @@ defmodule BorsNG.Worker.Attemptor do
     GenServer.start_link(__MODULE__, project_id)
   end
 
-  def tried(pid, patch_id, arguments) when is_integer(patch_id) do
-    GenServer.cast(pid, {:tried, patch_id, arguments})
+  @doc """
+  Starts a try of the pull request at `commit`, the head the `bors try` was
+  given at (and, for a delegate, checked against the delegation's paths). A
+  push since then leaves the try unstarted: a try builds only the head it
+  was asked for, which a delegate's check saw.
+  """
+  def tried(pid, patch_id, arguments, commit) when is_integer(patch_id) do
+    GenServer.cast(pid, {:tried, patch_id, arguments, commit})
   end
 
   def cancel(pid, patch_id) when is_integer(patch_id) do
@@ -66,7 +72,14 @@ defmodule BorsNG.Worker.Attemptor do
     {:noreply, project_id}
   end
 
+  # A cast from before `tried/4` (in flight across a deploy) names no commit,
+  # and builds the head as it is.
   def do_handle_cast({:tried, patch_id, arguments}, project_id) do
+    patch = Repo.get!(Patch, patch_id)
+    do_handle_cast({:tried, patch_id, arguments, patch.commit}, project_id)
+  end
+
+  def do_handle_cast({:tried, patch_id, arguments, commit}, project_id) do
     patch = Repo.get!(Patch, patch_id)
     ^project_id = patch.project_id
     project = Repo.get!(Project, project_id)
@@ -75,15 +88,24 @@ defmodule BorsNG.Worker.Attemptor do
       [] ->
         # There is no currently running attempt
         # Start one
-        if Patch.ci_skip?(patch) do
-          project
-          |> get_repo_conn()
-          |> send_message(patch, {:preflight, :ci_skip})
-        else
-          patch
-          |> Attempt.new(arguments)
-          |> Repo.insert!()
-          |> maybe_start_attempt(project)
+        cond do
+          # The attempt is built from this `patch`, so the head checked here
+          # is the head that is built.
+          patch.commit != commit ->
+            project
+            |> get_repo_conn()
+            |> send_message(patch, :try_head_moved)
+
+          Patch.ci_skip?(patch) ->
+            project
+            |> get_repo_conn()
+            |> send_message(patch, {:preflight, :ci_skip})
+
+          true ->
+            patch
+            |> Attempt.new(arguments)
+            |> Repo.insert!()
+            |> maybe_start_attempt(project)
         end
 
       [_attempt | _] ->

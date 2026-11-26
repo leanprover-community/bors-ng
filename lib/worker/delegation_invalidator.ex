@@ -140,7 +140,25 @@ defmodule BorsNG.Worker.DelegationInvalidator do
   runs".
   """
   @spec verify_for_merge(Patch.t(), User.t()) :: :ok | :deny
-  def verify_for_merge(patch, user) do
+  def verify_for_merge(patch, user), do: verify(patch, user, :merge)
+
+  @doc """
+  Synchronous gate before a `bors try` that relies on a delegation, called
+  from the command's authorization path for a commenter who is not a project
+  member.
+
+  A try builds the head on the trying branch, so it meets the gate that an
+  approval meets: a delegate may ask for one only while their delegation
+  covers that head. The check is `verify_for_merge/2`'s, with its side
+  effects: a delegation that no longer covers the head is revoked and
+  commented on, as the push path would revoke it once it lands, and one that
+  cannot be checked is kept and the try refused. Only the message for an
+  unreadable change differs.
+  """
+  @spec verify_for_try(Patch.t(), User.t()) :: :ok | :deny
+  def verify_for_try(patch, user), do: verify(patch, user, :try)
+
+  defp verify(patch, user, action) do
     patch = Repo.preload(patch, :project)
 
     # Project reviewers hold approval rights independent of any delegation, so
@@ -159,7 +177,7 @@ defmodule BorsNG.Worker.DelegationInvalidator do
                restrict = toml.delegation_restrict_to_paths,
                deny = toml.delegation_invalidate_on_paths,
                true <- restrict != [] or deny != [] do
-            decide_merge(conn, toml, patch, restrict, deny, delegations)
+            decide(conn, toml, patch, restrict, deny, delegations, action)
           else
             _ -> :ok
           end
@@ -167,7 +185,7 @@ defmodule BorsNG.Worker.DelegationInvalidator do
     end
   end
 
-  defp decide_merge(conn, toml, patch, restrict, deny, delegations) do
+  defp decide(conn, toml, patch, restrict, deny, delegations, action) do
     # Lazy + computed at most once: a (user, patch) delegation is unique, and an
     # empty delta short-circuits before the filter is ever forced.
     filter_fun = fn -> pr_diff_filter(conn, patch) end
@@ -184,10 +202,10 @@ defmodule BorsNG.Worker.DelegationInvalidator do
           {:halt, :deny}
 
         # Couldn't read the delta: don't delete (we can't prove it's bad), but
-        # refuse this approval so a sensitive change can't slip through a failed
-        # check. A later `bors r+` re-runs the gate.
+        # refuse this approval (or try) so a sensitive change can't slip
+        # through a failed check. Asking again re-runs the gate.
         :unverifiable ->
-          safe_post(conn, patch.pr_xref, unverifiable_message())
+          safe_post(conn, patch.pr_xref, unverifiable_message(action))
           {:halt, :deny}
       end
     end)
@@ -206,10 +224,16 @@ defmodule BorsNG.Worker.DelegationInvalidator do
     |> Repo.all()
   end
 
-  defp unverifiable_message do
+  defp unverifiable_message(:merge) do
     ":warning: Couldn't approve via delegation: bors was unable to read this pull " <>
       "request's changes from GitHub just now, so it can't confirm the delegation is " <>
       "still valid. Please try `bors r+` again in a moment."
+  end
+
+  defp unverifiable_message(:try) do
+    ":warning: Couldn't start a try via delegation: bors was unable to read this pull " <>
+      "request's changes from GitHub just now, so it can't confirm the delegation still " <>
+      "covers them. Please run `bors try` again in a moment."
   end
 
   # Classify a single delegation against the current head.
