@@ -135,9 +135,10 @@ defmodule BorsNG.Worker.DelegationInvalidator do
   head and **fails closed**: returns `:deny` (after revoking + commenting, or
   after a check it could not complete) so the caller refuses the approval.
   Returns `:ok` when there is nothing to block — the commenter is a project
-  reviewer, has no active delegation, the config has no path lists, or the
-  delegation is still valid. See DELEGATION_INVALIDATION.md, "When invalidation
-  runs".
+  reviewer, has no active delegation, the base branch has no configuration or
+  one with no path lists, or the delegation is still valid. A configuration
+  that GitHub would not give, or that does not parse, denies: it may have path
+  lists. See DELEGATION_INVALIDATION.md, "When invalidation runs".
   """
   @spec verify_for_merge(Patch.t(), User.t()) :: :ok | :deny
   def verify_for_merge(patch, user), do: verify(patch, user, :merge)
@@ -173,13 +174,31 @@ defmodule BorsNG.Worker.DelegationInvalidator do
         delegations ->
           conn = Project.installation_connection(patch.project.repo_xref, Repo)
 
-          with {:ok, toml} <- GetBorsToml.get(conn, patch.into_branch),
-               restrict = toml.delegation_restrict_to_paths,
-               deny = toml.delegation_invalidate_on_paths,
-               true <- restrict != [] or deny != [] do
-            decide(conn, toml, patch, restrict, deny, delegations, action)
-          else
-            _ -> :ok
+          case GetBorsToml.get_strict(conn, patch.into_branch) do
+            {:ok, toml} ->
+              restrict = toml.delegation_restrict_to_paths
+              deny = toml.delegation_invalidate_on_paths
+
+              if restrict != [] or deny != [] do
+                decide(conn, toml, patch, restrict, deny, delegations, action)
+              else
+                :ok
+              end
+
+            # No configuration at all: nothing restricts the delegation.
+            {:error, :fetch_failed} ->
+              :ok
+
+            # One that GitHub would not give, or that does not parse, may
+            # restrict it. Refuse, as for a change that cannot be read, and
+            # keep the delegation: asking again re-runs the gate.
+            {:error, reason} ->
+              Logger.warning(
+                "DelegationInvalidator: no configuration to check patch #{patch.id} against: #{inspect(reason)}"
+              )
+
+              safe_post(conn, patch.pr_xref, config_unreadable_message(action))
+              :deny
           end
       end
     end
@@ -234,6 +253,18 @@ defmodule BorsNG.Worker.DelegationInvalidator do
     ":warning: Couldn't start a try via delegation: bors was unable to read this pull " <>
       "request's changes from GitHub just now, so it can't confirm the delegation still " <>
       "covers them. Please run `bors try` again in a moment."
+  end
+
+  defp config_unreadable_message(:merge) do
+    ":warning: Couldn't approve via delegation: bors could not read a valid `bors.toml` " <>
+      "from the base branch just now, so it can't tell which paths the delegation " <>
+      "covers. Please try `bors r+` again in a moment."
+  end
+
+  defp config_unreadable_message(:try) do
+    ":warning: Couldn't start a try via delegation: bors could not read a valid " <>
+      "`bors.toml` from the base branch just now, so it can't tell which paths the " <>
+      "delegation covers. Please run `bors try` again in a moment."
   end
 
   # Classify a single delegation against the current head.

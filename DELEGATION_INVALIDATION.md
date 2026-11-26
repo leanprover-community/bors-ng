@@ -162,7 +162,13 @@ after approval, the batcher refuses it and the new head goes through its own
 `synchronize`.
 
 Unlike the push path, the merge gate **fails closed**: if it cannot verify the
-change is clean, it denies the approval (see the policy below).
+change is clean, it denies the approval (see the policy below). That starts
+with the configuration. The gate reads the base branch's `bors.toml` with
+`GetBorsToml.get_strict/2`, which tells a file GitHub would not give apart
+from one that is not there, and denies when it cannot be read or does not
+parse: it may have path lists. A base branch with no `bors.toml` at all has
+no `[delegation]` table, and restricts nothing. The push path reads it with
+`GetBorsToml.get/2`, and fails open on the same failure.
 
 Because it fails closed, a *transient* GitHub error is not free here: when the
 delta compare can't complete, `classify_delegation/6` returns `:unverifiable`

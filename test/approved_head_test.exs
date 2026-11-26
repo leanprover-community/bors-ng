@@ -16,6 +16,7 @@ defmodule BorsNG.ApprovedHeadTest do
   use BorsNG.ConnCase
 
   alias BorsNG.Command
+  alias BorsNG.Database.Attempt
   alias BorsNG.Database.Batch
   alias BorsNG.Database.Installation
   alias BorsNG.Database.LinkMemberProject
@@ -118,8 +119,8 @@ defmodule BorsNG.ApprovedHeadTest do
     {:ok, proj: proj, patch: patch, reviewer: reviewer, member: member, author: author}
   end
 
-  # `:base`, `:h1` and `:h2` are the bors.toml at each ref; other options
-  # are the mock's error knobs.
+  # `:base`, `:h1` and `:h2` are the bors.toml at each ref (`:error` for a
+  # read that fails); other options are the mock's error knobs.
   defp put_mock(opts) do
     {tomls, knobs} = Keyword.split(opts, [:base, :h1, :h2])
 
@@ -343,6 +344,8 @@ defmodule BorsNG.ApprovedHeadTest do
       )
     )
   end
+
+  defp attempts(patch), do: Repo.all(Attempt.all_for_patch(patch.id, :incomplete))
 
   # Starts the waiting batch, then reports CI's result for the staging commit.
   defp build(proj, ci) do
@@ -643,6 +646,106 @@ defmodule BorsNG.ApprovedHeadTest do
       settle(proj)
 
       assert %{reviewer: "reviewer", patch: %{commit: @h2}} = queued_link(patch)
+    end
+
+    test "(b) the base's bors.toml cannot be read: the r+ of h2, outside the paths, is refused",
+         %{proj: proj, patch: patch, author: delegate} do
+      put_mock(base: :error, h1: @build_toml, h2: @build_toml)
+      delegate!(delegate, patch)
+
+      # The push-path invalidator cannot read it either, and fails open, as
+      # it is meant to.
+      live_head(@h2)
+      push(@h2)
+      settle(proj)
+      assert [_] = delegations()
+
+      say(delegate, "bors r+")
+      settle(proj)
+
+      assert nil == queued_link(patch)
+
+      assert commented?(
+               "Couldn't approve via delegation: bors could not read a valid `bors.toml`"
+             )
+
+      # Kept: asking again re-runs the gate.
+      assert [_] = delegations()
+    end
+
+    test "(b) the base's bors.toml cannot be read: a try of h2, outside the paths, is refused",
+         %{proj: proj, patch: patch, author: delegate} do
+      put_mock(base: :error, h1: @build_toml, h2: @build_toml)
+      delegate!(delegate, patch)
+
+      live_head(@h2)
+      push(@h2)
+      settle(proj)
+
+      say(delegate, "bors try")
+      settle(proj)
+
+      assert branch("trying") == ""
+      assert [] == attempts(patch)
+      assert commented?("Couldn't start a try via delegation: bors could not read a valid")
+    end
+
+    test "(b) once the base's bors.toml can be read again, the r+ is checked and revokes",
+         %{proj: proj, patch: patch, author: delegate} do
+      put_mock(base: :error, h1: @build_toml, h2: @build_toml)
+      delegate!(delegate, patch)
+
+      live_head(@h2)
+      push(@h2)
+      settle(proj)
+
+      update_mock(&put_in(&1, [:files, "master", "bors.toml"], @base_toml))
+      say(delegate, "bors r+")
+      settle(proj)
+
+      assert nil == queued_link(patch)
+      assert [] == delegations()
+      assert commented?("Delegation for @pr_author revoked")
+    end
+
+    test "a base branch with no bors.toml at all does not restrict a delegation",
+         %{proj: proj, patch: patch, author: delegate} do
+      put_mock(base: nil, h1: @build_toml, h2: @build_toml)
+      delegate!(delegate, patch)
+
+      live_head(@h2)
+      push(@h2)
+      settle(proj)
+
+      say(delegate, "bors r+")
+      settle(proj)
+
+      assert %{reviewer: "pr_author", patch: %{commit: @h2}} = queued_link(patch)
+    end
+
+    test "a base bors.toml that does not parse refuses a delegate's r+",
+         %{proj: proj, patch: patch, author: delegate} do
+      put_mock(base: "status = [", h1: @build_toml, h2: @build_toml)
+      delegate!(delegate, patch)
+
+      say(delegate, "bors r+")
+      settle(proj)
+
+      assert nil == queued_link(patch)
+
+      assert commented?(
+               "Couldn't approve via delegation: bors could not read a valid `bors.toml`"
+             )
+    end
+
+    test "a reviewer's r+ does not read the base's bors.toml",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      put_mock(base: :error, h1: @build_toml, h2: @build_toml)
+
+      say(reviewer, "bors r+")
+      settle(proj)
+
+      assert %{reviewer: "reviewer"} = queued_link(patch)
     end
   end
 

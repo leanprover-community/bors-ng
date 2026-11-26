@@ -91,7 +91,7 @@ defmodule BorsNG.GitHub.ServerMock do
             comments: %{integer => [bitstring]},
             commits: %{bitstring => tsynthesized},
             statuses: %{tbranch => %{bitstring => :open | :closed | :running}},
-            files: %{tbranch => %{bitstring => bitstring}},
+            files: %{tbranch => %{bitstring => bitstring | :error}},
             collaborators: [tcollaborator],
             issue_states: %{integer => :open | :closed | :error}
           },
@@ -769,6 +769,9 @@ defmodule BorsNG.GitHub.ServerMock do
       do: {:ok, files[branch][path]}
     )
     |> case do
+      # A test maps a file to `:error` to have its read fail, as the real
+      # server answers any status but 200 and 404.
+      {:ok, :error} -> {{:error, :get_file, 502, "Bad Gateway", "MOCK-502"}, state}
       {:ok, _} = res -> {res, state}
       _ -> {{:error, :get_file}, state}
     end
