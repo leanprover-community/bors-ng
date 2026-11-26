@@ -344,6 +344,15 @@ defmodule BorsNG.ApprovedHeadTest do
     )
   end
 
+  # Starts the waiting batch, then reports CI's result for the staging commit.
+  defp build(proj, ci) do
+    poll_batcher(proj)
+    staged = branch("staging")
+    set_status(staged, %{"ci" => ci})
+    poll_batcher(proj)
+    staged
+  end
+
   defp approve_and_wait(proj, patch, approver) do
     say(approver, "bors r+")
     settle(proj)
@@ -354,7 +363,153 @@ defmodule BorsNG.ApprovedHeadTest do
 
   # -- the wait before queueing -----------------------------------------------
 
+  describe "the wait before queueing" do
+    test "(a) a wait that h1's own bors.toml asks for: a push of h2 ends it, and nothing is queued",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      armed = approve_and_wait(proj, patch, reviewer)
+      assert armed.commit == @h1
+
+      live_head(@h2)
+      push(@h2)
+      settle(proj)
+      assert nil == queued_link(patch)
+
+      refute arms_poll?(proj, fn -> fire_poll(proj, "reviewer", armed) end)
+
+      assert nil == queued_link(patch)
+      assert @head_moved in comments()
+      poll_batcher(proj)
+      assert branch("master") == "ini"
+    end
+
+    test "(a) a wait from a failed read, with no pr_status anywhere: a push of h2 ends it",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      # Neither the base's nor the heads' bors.toml has a pr_status, as in
+      # the configuration above, and the preflight's first read fails once.
+      put_mock(h1: @base_toml, h2: @base_toml, get_labels_error: 1)
+
+      armed = approve_and_wait(proj, patch, reviewer)
+
+      live_head(@h2)
+      push(@h2)
+      settle(proj)
+
+      refute arms_poll?(proj, fn -> fire_poll(proj, "reviewer", armed) end)
+
+      assert nil == queued_link(patch)
+      assert @head_moved in comments()
+    end
+
+    test "(b) an r- during the wait ends it, and nothing is queued once the status passes",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      armed = approve_and_wait(proj, patch, reviewer)
+
+      say(reviewer, "bors r-")
+      settle(proj)
+      assert nil == queued_link(patch)
+
+      set_status(@h1, %{"pr-ci" => :ok})
+      refute arms_poll?(proj, fn -> fire_poll(proj, "reviewer", armed) end)
+
+      assert nil == queued_link(patch)
+      refute @head_moved in comments()
+    end
+
+    test "(b) an r- and a push during the wait end it",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      armed = approve_and_wait(proj, patch, reviewer)
+
+      say(reviewer, "bors r-")
+      settle(proj)
+
+      live_head(@h2)
+      push(@h2)
+      settle(proj)
+
+      refute arms_poll?(proj, fn -> fire_poll(proj, "reviewer", armed) end)
+
+      assert nil == queued_link(patch)
+      poll_batcher(proj)
+      assert branch("master") == "ini"
+    end
+
+    test "(c) a delegate's r+ inside the paths waits; a push of h2 outside them ends the wait, and nothing is queued",
+         %{proj: proj, patch: patch, author: delegate} do
+      delegate!(delegate, patch)
+      armed = approve_and_wait(proj, patch, delegate)
+
+      live_head(@h2)
+      push(@h2)
+      settle(proj)
+
+      # The push-path invalidator ran to its end.
+      assert [] == delegations()
+      assert commented?("Delegation for @pr_author revoked")
+
+      refute arms_poll?(proj, fn -> fire_poll(proj, "pr_author", armed) end)
+
+      assert nil == queued_link(patch)
+      assert @head_moved in comments()
+      poll_batcher(proj)
+      assert branch("master") == "ini"
+    end
+
+    test "after a push, an r+ of h2 waits on its own, and its wait queues h2",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      put_mock(h1: @waiting_toml, h2: @waiting_toml)
+      armed_h1 = approve_and_wait(proj, patch, reviewer)
+
+      live_head(@h2)
+      push(@h2)
+      settle(proj)
+
+      say(reviewer, "bors r+")
+      settle(proj)
+      armed_h2 = armed(patch)
+      assert armed_h2.commit == @h2
+
+      # The wait for h1 ends without a word: the reviewer has approved again.
+      refute arms_poll?(proj, fn -> fire_poll(proj, "reviewer", armed_h1) end)
+      refute @head_moved in comments()
+
+      set_status(@h2, %{"pr-ci" => :ok})
+      fire_poll(proj, "reviewer", armed_h2)
+
+      assert %{reviewer: "reviewer", patch: %{commit: @h2}} = queued_link(patch)
+    end
+
+    # The ordinary use of the wait.
+    test "an r+ given while CI runs, with no push, is queued when CI passes",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      armed = approve_and_wait(proj, patch, reviewer)
+
+      assert arms_poll?(proj, fn -> fire_poll(proj, "reviewer", armed) end)
+      assert nil == queued_link(patch)
+
+      set_status(@h1, %{"pr-ci" => :ok})
+      fire_poll(proj, "reviewer", armed, 2)
+
+      assert %{reviewer: "reviewer", patch: %{commit: @h1}} = queued_link(patch)
+      assert build(proj, :ok) == "ini" <> @h1
+      assert branch("master") == "ini" <> @h1
+    end
+  end
+
   describe "what ends the wait" do
+    test "a push does, even while h2 would wait too",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      put_mock(h1: @waiting_toml, h2: @waiting_toml)
+      armed = approve_and_wait(proj, patch, reviewer)
+
+      live_head(@h2)
+      push(@h2)
+      settle(proj)
+
+      refute arms_poll?(proj, fn -> fire_poll(proj, "reviewer", armed) end)
+      assert nil == queued_link(patch)
+      assert @head_moved in comments()
+    end
+
     test "closing the pull request does, with the message for a duplicate request",
          %{proj: proj, patch: patch, reviewer: reviewer} do
       armed = approve_and_wait(proj, patch, reviewer)

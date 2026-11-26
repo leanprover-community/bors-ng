@@ -24,6 +24,7 @@ defmodule BorsNG.Worker.Batcher do
 
   use GenServer
   alias BorsNG.Database.Context.Delegation
+  alias BorsNG.Database.Context.Logging
   alias BorsNG.Worker.Batcher
   alias BorsNG.Worker.Batcher.Bundles
   alias BorsNG.Worker.Batcher.Dependencies
@@ -429,25 +430,21 @@ defmodule BorsNG.Worker.Batcher do
         send_message(repo_conn, [patch], {:preflight, :duplicate})
         Logger.info("Patch #{patch.id} already left prerun, exiting prerun poll loop")
 
-      # The captured patch struct is stale: it may have been bundled,
-      # retargeted, or pushed to since the poll was scheduled. Activate using
-      # the current row, not the snapshot.
-      patch ->
-        case patch_preflight(repo_conn, patch) do
-          {:ok, max_batch_size} ->
-            case resolve_prerun_reviewer(reviewer, patch) do
-              nil ->
-                Logger.info("Patch #{patch.id} no longer holds an approval, exiting prerun poll")
+      # The captured patch struct is stale: it may have been bundled or
+      # retargeted since the poll was scheduled. Activate using the current
+      # row, not the snapshot. Its head is the exception: the wait is for an
+      # approval of the head it began at (`prerun_wait/3`).
+      current ->
+        case prerun_wait(reviewer, patch, current) do
+          :go_on ->
+            continue_prerun(repo_conn, reviewer, current, try_num)
 
-              resolved ->
-                activate(resolved, patch, max_batch_size)
-            end
+          {:ended, :pushed} ->
+            Logger.info("Patch #{patch.id} was pushed to during its prerun wait")
+            send_message(repo_conn, [current], :approval_head_moved)
 
-          {:waiting, toml} ->
-            handle_waiting_preflight(repo_conn, reviewer, patch, try_num, toml)
-
-          {:error, message} ->
-            send_message(repo_conn, [patch], {:preflight, message})
+          {:ended, reason} ->
+            Logger.info("Patch #{patch.id} prerun wait ended: #{reason}")
         end
     end
 
@@ -2136,6 +2133,53 @@ defmodule BorsNG.Worker.Batcher do
       GitHub.get_commit_reviews(repo_conn, patch.pr_xref, patch.commit)
     else
       {:ok, nil}
+    end
+  end
+
+  defp continue_prerun(repo_conn, reviewer, patch, try_num) do
+    case patch_preflight(repo_conn, patch) do
+      {:ok, max_batch_size} ->
+        case resolve_prerun_reviewer(reviewer, patch) do
+          nil ->
+            Logger.info("Patch #{patch.id} no longer holds an approval, exiting prerun poll")
+
+          resolved ->
+            activate(resolved, patch, max_batch_size)
+        end
+
+      {:waiting, toml} ->
+        handle_waiting_preflight(repo_conn, reviewer, patch, try_num, toml)
+
+      {:error, message} ->
+        send_message(repo_conn, [patch], {:preflight, message})
+    end
+  end
+
+  # Whether the wait for `reviewer`'s approval of `armed`, the patch as it was
+  # when the wait began, goes on now that the row is `current`. The patch is
+  # in no batch, so the cancel that a push or a `bors r-` casts finds nothing
+  # to cancel, and the poll checks for itself:
+  #
+  # - A `bors r-` since ends the wait, and an approval given again at another
+  #   head ends it in favour of that approval's own wait. Both are read from
+  #   the log, and say nothing.
+  # - A push since ends it: the approval is of the head the wait began at,
+  #   and a new head needs a new approval, as a push cancels a queued patch.
+  #
+  # A held bundle approval is read from the row (`resolve_prerun_reviewer/2`),
+  # which a push or an r- clears.
+  defp prerun_wait(reviewer, armed, current) do
+    armed_commit = armed.commit
+    head = current.commit
+
+    last_approval =
+      if is_binary(reviewer), do: Logging.last_approval(current), else: nil
+
+    case last_approval do
+      :withdrawn -> {:ended, :withdrawn}
+      {:approved, c} when is_binary(c) and c != armed_commit -> {:ended, :approved_again}
+      _ when head != armed_commit -> {:ended, :pushed}
+      _ -> :go_on
     end
   end
 
