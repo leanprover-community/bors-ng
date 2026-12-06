@@ -161,6 +161,13 @@ dropping the patch rather than merging a moved head. So if the head advances
 after approval, the batcher refuses it and the new head goes through its own
 `synchronize`.
 
+The gate passes someone it finds no delegation to check, since a reviewer
+needs none. So once it has answered, the command checks the commenter's
+permission a second time (`merge_denied?/2` in `lib/web/command.ex`): a
+delegation that went while the gate was calling GitHub, or between the first
+check and the gate's own read, leaves its holder with no standing, and the
+approval is denied.
+
 Unlike the push path, the merge gate **fails closed**: if it cannot verify the
 change is clean, it denies the approval (see the policy below). That starts
 with the configuration. The gate reads the base branch's `bors.toml` with

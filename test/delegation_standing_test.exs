@@ -232,6 +232,39 @@ defmodule BorsNG.DelegationStandingTest do
 
   # -- waiting on the workers --------------------------------------------------
 
+  defp hold_github, do: :sys.suspend(BorsNG.GitHub)
+  defp release_github, do: :sys.resume(BorsNG.GitHub)
+
+  # A comment's handler is inside the delegation gate, which waits on the
+  # held mock.
+  defp gate_waiting? do
+    BorsNG.WebhookController.TaskSupervisor
+    |> Task.Supervisor.children()
+    |> Enum.any?(fn pid ->
+      case Process.info(pid, :current_stacktrace) do
+        {:current_stacktrace, stack} ->
+          Enum.any?(stack, &match?({BorsNG.Worker.DelegationInvalidator, _, _, _}, &1))
+
+        nil ->
+          false
+      end
+    end)
+  end
+
+  defp wait_until(fun, tries \\ 500) do
+    cond do
+      fun.() ->
+        :ok
+
+      tries == 0 ->
+        flunk("waited too long")
+
+      true ->
+        Process.sleep(10)
+        wait_until(fun, tries - 1)
+    end
+  end
+
   defp await_background_tasks do
     [BorsNG.WebhookController.TaskSupervisor, BorsNG.Worker.Syncer.Supervisor]
     |> Enum.flat_map(&Task.Supervisor.children/1)
@@ -508,6 +541,39 @@ defmodule BorsNG.DelegationStandingTest do
 
     test "the reply cannot be parsed as a command" do
       assert [] == Command.parse(refused_for("pr_author"))
+    end
+  end
+
+  # -- `bors r+`, when the delegation goes while the gate asks GitHub ----------
+
+  describe "a delegate's r+" do
+    test "is denied when the delegation was removed while the gate asked GitHub",
+         %{proj: proj, patch: patch, author: delegate} do
+      delegate!(delegate, patch)
+
+      hold_github()
+      say(delegate, "bors r+")
+      wait_until(&gate_waiting?/0)
+      Repo.delete_all(UserPatchDelegation)
+      release_github()
+      settle(proj)
+
+      assert nil == queued_link(patch)
+      assert commented?("Permission denied")
+    end
+
+    test "is queued when the delegation holds while the gate asks GitHub",
+         %{proj: proj, patch: patch, author: delegate} do
+      delegate!(delegate, patch)
+
+      hold_github()
+      say(delegate, "bors r+")
+      wait_until(&gate_waiting?/0)
+      release_github()
+      settle(proj)
+
+      assert %{reviewer: "pr_author", patch: %{commit: @h1}} = queued_link(patch)
+      refute commented?("Permission denied")
     end
   end
 
