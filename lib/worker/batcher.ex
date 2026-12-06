@@ -41,6 +41,7 @@ defmodule BorsNG.Worker.Batcher do
   alias BorsNG.Database.LinkPatchBatch
   alias BorsNG.GitHub
   alias BorsNG.Endpoint
+  require BorsNG.Database.Patch
   import BorsNG.Router.Helpers
   import Ecto.Query
 
@@ -55,13 +56,16 @@ defmodule BorsNG.Worker.Batcher do
   end
 
   @doc """
-  Queues the pull request under `reviewer`'s approval of `commit`, the head
-  the approval was given at (and, for a delegate, checked against the
+  Queues the pull request under `reviewer`'s approval of `commit` into
+  `base`: the head and the base branch that the pull request had when the
+  approval was given (and, for a delegate, when it was checked against the
   delegation's paths). A push since then leaves it unqueued: the new commits
-  were not approved, as a push cancels a patch already queued.
+  were not approved, as a push cancels a patch already queued. So does a
+  change of base by a person: what the pull request changes depends on its
+  base, and nobody approved what it changes in another.
   """
-  def reviewed(pid, patch_id, reviewer, commit) when is_integer(patch_id) do
-    GenServer.cast(pid, {:reviewed, patch_id, reviewer, commit})
+  def reviewed(pid, patch_id, reviewer, commit, base) when is_integer(patch_id) do
+    GenServer.cast(pid, {:reviewed, patch_id, reviewer, commit, base})
   end
 
   # Casts, not calls: no caller uses a reply, and a call would block the
@@ -194,7 +198,13 @@ defmodule BorsNG.Worker.Batcher do
     do_handle_cast({:reviewed, patch_id, reviewer, patch.commit}, project_id)
   end
 
-  def do_handle_cast({:reviewed, patch_id, reviewer, commit}, _project_id) do
+  # A cast from before `reviewed/5` (in flight across a deploy) names no
+  # base, and queues the pull request into the base it has.
+  def do_handle_cast({:reviewed, patch_id, reviewer, commit}, project_id) do
+    do_handle_cast({:reviewed, patch_id, reviewer, commit, nil}, project_id)
+  end
+
+  def do_handle_cast({:reviewed, patch_id, reviewer, commit, base}, _project_id) do
     case Repo.get(Patch.all(:awaiting_review), patch_id) do
       nil ->
         # Patch exists (otherwise, no ID), but is not awaiting review
@@ -214,6 +224,17 @@ defmodule BorsNG.Worker.Batcher do
         Repo.get!(Project, patch.project_id)
         |> get_repo_conn()
         |> send_message([patch], :approval_head_moved)
+
+      # Retargeted since the approval, by a person: the approval, and the
+      # gate that a delegate's met, were of the pull request into `base`.
+      %Patch{} = patch when is_binary(base) and not Patch.is_base(patch, base) ->
+        Logger.info(
+          "Patch #{patch.id} moved from base #{base} to #{patch.into_branch} after its approval"
+        )
+
+        Repo.get!(Project, patch.project_id)
+        |> get_repo_conn()
+        |> send_message([patch], {:approval_base_changed, base})
 
       patch ->
         # Patch exists and is awaiting review
@@ -430,10 +451,12 @@ defmodule BorsNG.Worker.Batcher do
         send_message(repo_conn, [patch], {:preflight, :duplicate})
         Logger.info("Patch #{patch.id} already left prerun, exiting prerun poll loop")
 
-      # The captured patch struct is stale: it may have been bundled or
-      # retargeted since the poll was scheduled. Activate using the current
-      # row, not the snapshot. Its head is the exception: the wait is for an
-      # approval of the head it began at (`prerun_wait/3`).
+      # The captured patch struct is stale: it may have been bundled, or
+      # retargeted by bors for its bundle, since the poll was scheduled.
+      # Activate using the current row, not the snapshot. Its head and its
+      # base as a person chose it are the exceptions: the wait is for an
+      # approval of the head it began at, into the base it had then
+      # (`prerun_wait/3`).
       current ->
         case prerun_wait(reviewer, patch, current) do
           :go_on ->
@@ -442,6 +465,10 @@ defmodule BorsNG.Worker.Batcher do
           {:ended, :pushed} ->
             Logger.info("Patch #{patch.id} was pushed to during its prerun wait")
             send_message(repo_conn, [current], :approval_head_moved)
+
+          {:ended, :retargeted} ->
+            Logger.info("Patch #{patch.id} was retargeted during its prerun wait")
+            send_message(repo_conn, [current], {:approval_base_changed, patch.into_branch})
 
           {:ended, reason} ->
             Logger.info("Patch #{patch.id} prerun wait ended: #{reason}")
@@ -2165,21 +2192,39 @@ defmodule BorsNG.Worker.Batcher do
   #   the log, and say nothing.
   # - A push since ends it: the approval is of the head the wait began at,
   #   and a new head needs a new approval, as a push cancels a queued patch.
+  # - A change of base by a person since ends it: the approval is of the
+  #   pull request into the base it had. An approval given again for the new
+  #   base ends it in favour of that approval's own wait, and says nothing.
+  #   A base that bors moved for the patch's bundle ends nothing.
   #
   # A held bundle approval is read from the row (`resolve_prerun_reviewer/2`),
-  # which a push or an r- clears.
+  # which a push, an r- or a person's change of base clears.
   defp prerun_wait(reviewer, armed, current) do
     armed_commit = armed.commit
+    armed_base = armed.into_branch
     head = current.commit
 
     last_approval =
       if is_binary(reviewer), do: Logging.last_approval(current), else: nil
 
     case last_approval do
-      :withdrawn -> {:ended, :withdrawn}
-      {:approved, c} when is_binary(c) and c != armed_commit -> {:ended, :approved_again}
-      _ when head != armed_commit -> {:ended, :pushed}
-      _ -> :go_on
+      :withdrawn ->
+        {:ended, :withdrawn}
+
+      {:approved, c, _} when is_binary(c) and c != armed_commit ->
+        {:ended, :approved_again}
+
+      {:approved, _, b} when is_binary(b) and is_binary(armed_base) and b != armed_base ->
+        {:ended, :approved_again}
+
+      _ when head != armed_commit ->
+        {:ended, :pushed}
+
+      _ when is_binary(armed_base) and not Patch.is_base(current, armed_base) ->
+        {:ended, :retargeted}
+
+      _ ->
+        :go_on
     end
   end
 

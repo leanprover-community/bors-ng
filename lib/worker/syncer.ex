@@ -204,10 +204,18 @@ defmodule BorsNG.Worker.Syncer do
   # delegation to rely on. This is every path that stores a base from
   # GitHub, so it does not wait on the `edited` webhook. A row with no base
   # yet is not a retarget.
+  #
+  # An approval is for the pull request into the base it had, too. One that
+  # the patch holds for its bundle is on this row, and goes with the old base
+  # in the same write. One that waits to be queued, or that a retry would
+  # repeat, is compared with the base when it is used (`Patch.base?/2`). One
+  # in a batch stays: the batch merges into the branch it was made for.
   defp update_patch(patch, data, pr) do
-    changeset = Patch.changeset(patch, forget_stale_retarget(data, patch, pr))
+    data = forget_stale_retarget(data, patch, pr)
 
     if retargeted?(patch, pr) do
+      changeset = Patch.changeset(patch, Map.put(data, :bundle_reviewer, nil))
+
       {:ok, patch} =
         Repo.transaction(fn ->
           Permission.undelegate_patch(patch.id)
@@ -216,7 +224,7 @@ defmodule BorsNG.Worker.Syncer do
 
       patch
     else
-      Repo.update!(changeset)
+      Repo.update!(Patch.changeset(patch, data))
     end
   end
 
