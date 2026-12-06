@@ -424,6 +424,12 @@ defmodule BorsNG.WebhookController do
   # say.
   defp sync_pr(project, pr, action) do
     stored = Repo.get_by(Patch, project_id: project.id, pr_xref: pr.number)
+
+    # Read before the sync, which ends a retargeted patch's delegations.
+    delegated_at_old_base =
+      stored != nil and Syncer.retargeted?(stored, pr) and
+        Permission.patch_has_active_delegation?(stored.id)
+
     patch = Syncer.sync_patch(project.id, pr)
 
     if action not in ["synchronize", "closed", "converted_to_draft"] and
@@ -436,7 +442,28 @@ defmodule BorsNG.WebhookController do
       pushed(project, patch)
     end
 
+    if delegated_at_old_base, do: base_changed(project, patch, stored.into_branch)
+
     patch
+  end
+
+  # The sync ended the delegations of a pull request whose base a person
+  # changed (`Syncer.sync_patch/2`). Say so, and take the `delegated` label
+  # off. The other paths that sync a patch end them silently.
+  defp base_changed(project, patch, old_base) do
+    Labeler.reconcile_delegated(patch)
+
+    project.repo_xref
+    |> Project.installation_connection(Repo)
+    |> GitHub.post_comment!(patch.pr_xref, base_changed_message(old_base, patch.into_branch))
+  end
+
+  @doc false
+  def base_changed_message(old_base, new_base) do
+    ":no_entry_sign: This pull request's base changed from `#{old_base}` to `#{new_base}`, " <>
+      "so I removed its delegations: a delegation is for the pull request into the base " <>
+      "it had, whose `bors.toml` says which paths it covers. To delegate again, reply " <>
+      "with `bors d+` (to delegate the PR author) or `bors d=list,of,github,usernames`."
   end
 
   # What a push does: cancel the patch's batch and try, and re-check its

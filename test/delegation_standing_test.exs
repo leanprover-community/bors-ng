@@ -10,6 +10,7 @@ defmodule BorsNG.DelegationStandingTest do
   use BorsNG.ConnCase
 
   alias BorsNG.Command
+  alias BorsNG.Database.Attempt
   alias BorsNG.Database.Batch
   alias BorsNG.Database.Context.Permission
   alias BorsNG.Database.Installation
@@ -25,6 +26,8 @@ defmodule BorsNG.DelegationStandingTest do
   alias BorsNG.Worker.Attemptor
   alias BorsNG.Worker.Batcher
   alias BorsNG.Worker.Batcher.Message
+  alias BorsNG.Worker.Syncer
+  alias BorsNG.WebhookController
 
   @inst 98
   @repo 28
@@ -210,6 +213,13 @@ defmodule BorsNG.DelegationStandingTest do
     assert 200 == webhook("pull_request", body).status
   end
 
+  # The author changes the pull request's base, as GitHub's "Edit" allows.
+  defp retarget(base, fields \\ []) do
+    pr_event("edited", [base_ref: base] ++ fields, %{
+      "changes" => %{"base" => %{"ref" => %{"from" => "master"}}}
+    })
+  end
+
   defp say(user, text) do
     body = %{
       "repository" => %{"id" => @repo},
@@ -299,6 +309,8 @@ defmodule BorsNG.DelegationStandingTest do
   end
 
   defp delegations, do: Repo.all(UserPatchDelegation)
+
+  defp attempts(patch), do: Repo.all(Attempt.all_for_patch(patch.id, :incomplete))
 
   # The patch's link to a batch that is waiting or running, if any.
   defp queued_link(patch) do
@@ -580,8 +592,70 @@ defmodule BorsNG.DelegationStandingTest do
   # -- the pull request's base -------------------------------------------------
 
   # A delegation's paths are read from the `bors.toml` of the pull request's
-  # base branch, and the pull request's author can change its base.
+  # base branch, and the pull request's author can change its base. A change
+  # of base ends the delegation.
   describe "a delegate who changes the pull request's base to a branch with no path list" do
+    test "loses the delegation, and is told",
+         %{proj: proj, patch: patch, author: delegate} do
+      delegate!(delegate, patch)
+
+      retarget("old")
+      settle(proj)
+
+      assert [] == delegations()
+      assert Repo.get!(Patch, patch.id).into_branch == "old"
+      assert WebhookController.base_changed_message("master", "old") in comments()
+    end
+
+    test "has no try of a head out of the paths",
+         %{proj: proj, patch: patch, author: delegate} do
+      delegate!(delegate, patch)
+
+      retarget("old")
+      pr_event("synchronize", base_ref: "old", head_sha: @h2)
+      settle(proj)
+
+      say(delegate, "bors try")
+      settle(proj)
+
+      assert [] == attempts(patch)
+      assert branch("trying") == ""
+      assert commented?("Permission denied")
+    end
+
+    test "has no r+ of a head out of the paths",
+         %{proj: proj, patch: patch, author: delegate} do
+      delegate!(delegate, patch)
+
+      retarget("old")
+      pr_event("synchronize", base_ref: "old", head_sha: @h2)
+      settle(proj)
+
+      say(delegate, "bors r+")
+      settle(proj)
+
+      assert nil == queued_link(patch)
+      assert branch("staging") == ""
+      assert commented?("Permission denied")
+    end
+
+    test "does not have it back by changing the base back",
+         %{proj: proj, patch: patch, author: delegate} do
+      delegate!(delegate, patch)
+
+      retarget("old")
+      settle(proj)
+
+      pr_event("edited", [head_sha: @h2], %{
+        "changes" => %{"base" => %{"ref" => %{"from" => "old"}}}
+      })
+
+      settle(proj)
+
+      assert [] == delegations()
+      assert Repo.get!(Patch, patch.id).into_branch == "master"
+    end
+
     # The control: on the base the delegation was given for, the push revokes.
     test "and who does not change it loses the delegation by the same push",
          %{proj: proj, patch: patch, author: delegate} do
@@ -597,6 +671,57 @@ defmodule BorsNG.DelegationStandingTest do
 
       assert branch("trying") == ""
       assert commented?("Permission denied")
+    end
+  end
+
+  describe "a pull request's delegations" do
+    test "end with any sync that finds another base, not only a webhook's",
+         %{proj: proj, patch: patch, author: delegate} do
+      delegate!(delegate, patch)
+
+      Syncer.sync_patch(proj.id, pr(base_ref: "old"))
+
+      assert [] == delegations()
+      assert Repo.get!(Patch, patch.id).into_branch == "old"
+    end
+
+    # bors records its own retargets (of a bundle's members) before the
+    # `edited` event that echoes them arrives.
+    test "stay through a change of base that bors made and recorded",
+         %{proj: proj, patch: patch, author: delegate} do
+      delegate!(delegate, patch)
+      Repo.update!(Patch.changeset(patch, %{into_branch: "old", retargeted_from: "master"}))
+
+      retarget("old")
+      settle(proj)
+
+      assert [_] = delegations()
+      assert Repo.get!(Patch, patch.id).retargeted_from == "master"
+      refute commented?("base changed")
+    end
+
+    test "stay through an edit that leaves the base alone",
+         %{proj: proj, patch: patch, author: delegate} do
+      delegate!(delegate, patch)
+
+      pr_event("edited", [], %{"changes" => %{"title" => %{"from" => "S"}}})
+      settle(proj)
+
+      assert [_] = delegations()
+      assert [] == comments()
+    end
+
+    test "end silently when none is left to tell of",
+         %{proj: proj, patch: patch} do
+      retarget("old")
+      settle(proj)
+
+      assert Repo.get!(Patch, patch.id).into_branch == "old"
+      assert [] == comments()
+    end
+
+    test "the reply to a change of base cannot be parsed as a command" do
+      assert [] == Command.parse(WebhookController.base_changed_message("master", "old"))
     end
   end
 end

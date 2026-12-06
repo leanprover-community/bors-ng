@@ -8,6 +8,7 @@ defmodule BorsNG.Worker.Syncer do
   alias BorsNG.Worker.Syncer
   alias BorsNG.Worker.Attemptor
   alias BorsNG.Worker.Batcher
+  alias BorsNG.Database.Context.Permission
   alias BorsNG.Database.Patch
   alias BorsNG.Database.Project
   alias BorsNG.Database.Repo
@@ -187,18 +188,45 @@ defmodule BorsNG.Worker.Syncer do
             # crashing the request — a crash just 500s the webhook and GitHub
             # redelivers it.
             patch = Repo.get_by!(Patch, project_id: project_id, pr_xref: number)
-
-            patch
-            |> Patch.changeset(forget_stale_retarget(data, patch, pr))
-            |> Repo.update!()
+            update_patch(patch, data, pr)
         end
 
       patch ->
-        patch
-        |> Patch.changeset(forget_stale_retarget(data, patch, pr))
-        |> Repo.update!()
+        update_patch(patch, data, pr)
     end
   end
+
+  # A base that differs from the one on the row was chosen by a person (bors
+  # records its own retargets before they sync back). A delegation is given
+  # for the pull request into the base it had, whose `bors.toml` its paths
+  # are read from. So the delegations end with the old base, in one
+  # transaction with the new one: whoever reads the new base finds no
+  # delegation to rely on. This is every path that stores a base from
+  # GitHub, so it does not wait on the `edited` webhook. A row with no base
+  # yet is not a retarget.
+  defp update_patch(patch, data, pr) do
+    changeset = Patch.changeset(patch, forget_stale_retarget(data, patch, pr))
+
+    if retargeted?(patch, pr) do
+      {:ok, patch} =
+        Repo.transaction(fn ->
+          Permission.undelegate_patch(patch.id)
+          Repo.update!(changeset)
+        end)
+
+      patch
+    else
+      Repo.update!(changeset)
+    end
+  end
+
+  @doc """
+  Whether the pull request, as GitHub has it, has another base than the one
+  bors recorded for the patch.
+  """
+  @spec retargeted?(Patch.t(), GitHub.Pr.t()) :: boolean
+  def retargeted?(%Patch{into_branch: nil}, _pr), do: false
+  def retargeted?(%Patch{into_branch: base}, pr), do: base != pr.base_ref
 
   # Bors records its own base edits in into_branch before they sync back, so
   # a different base was retargeted by a person. Honor that choice: forget the
