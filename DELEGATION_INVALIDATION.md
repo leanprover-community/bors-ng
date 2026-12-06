@@ -201,6 +201,17 @@ retry cannot restore the approval the push cancelled, and the new head needs
 a fresh `r+`, which goes through the gate. A replayed try is asked for by
 whoever retries, and meets the gate a `bors try` from them would.
 
+At the same head, the approval is repeated only if whoever gave it could give
+it now. A retry comes after the approval stopped standing (a failed build, a
+timeout, a conflict), so it is a new approval in an old name, and not the
+bookkeeping of one that stands. Its giver must pass the reviewer check on the
+pull request when the retry is handled, and a giver who passes it by a
+delegation meets the merge-time gate again (`verify_for_replay/2`), with its
+revocation and its fail-closed refusal. So a retry does not queue the
+approval of a delegate whose delegation was removed with `bors delegate-`,
+has expired, or went with a draft or a close, nor that of a reviewer who has
+left the project: it says who gave the approval and asks for a new `r+`.
+
 ### After approval — standing approvals are not re-checked
 
 The merge-time gate runs when the `r+` is issued. What that `r+` produces is a
@@ -235,7 +246,8 @@ expiry notice and the `delegate-` acknowledgment add that the approval still
 counts and how to retract it; the pre-expiry warnings tell an
 already-approved delegate that only *future* approvals need the delegation
 (their approval can still be dropped by a push, `bors r-`, or a failed build,
-after which re-approving requires a fresh delegation). The rule, in one line:
+after which re-approving requires a fresh delegation: `bors retry` does not
+repeat the old one, see above). The rule, in one line:
 **expiry or revocation never voids a standing approval; it only blocks future
 approvals.** The standing-approval check backing these messages is
 `BorsNG.Database.Context.Delegation.standing_approval?/2`.

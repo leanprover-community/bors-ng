@@ -216,6 +216,11 @@ defmodule BorsNG.Worker.Batcher.Message do
     ":-1: bors did not run `bors retry`: the approval it would repeat was given before bors recorded which commit an approval is for, so it cannot tell whether this pull request has been pushed to since. Approve it again with `bors r+`."
   end
 
+  # `bors retry` replays an approval only if whoever gave it could give it now.
+  def generate_message({:retry_refused, :approver, login}) do
+    ":-1: bors did not run `bors retry`: the approval it would repeat was given by #{login}, who may not approve this pull request now. Approve it again with `bors r+`."
+  end
+
   def generate_message(:try_ignores_bundle) do
     "Note: `bors try` builds this pull request without the rest of its bundle, so its result may differ from the bundle's batch."
   end
