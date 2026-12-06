@@ -860,8 +860,7 @@ defmodule BorsNG.Command do
           # until the rest of the bundle is approved, and is not re-checked
           # when the bundle later queues. See DELEGATION_INVALIDATION.md,
           # "standing approvals".
-          merge_gate?(cmd_list) and
-              DelegationInvalidator.verify_for_merge(c.patch, c.commenter) == :deny ->
+          merge_gate?(cmd_list) and merge_denied?(c, required_permission) ->
             :ok
 
           # The same gate for a `try` that relies on a delegation. A try builds
@@ -889,6 +888,25 @@ defmodule BorsNG.Command do
   """
   def merge_gate?(cmd_list) do
     cmd_list |> Enum.reject(&hint?/1) |> required_permission_level() == :reviewer
+  end
+
+  # Whether the comment is refused at the merge-time gate, which explains a
+  # refusal on the pull request. The gate passes someone it finds no
+  # delegation to check. If theirs went after the permission check (revoked
+  # by the push-path invalidator, removed by a reviewer, or ended by a change
+  # of base), they have no standing left to approve with.
+  defp merge_denied?(c, required_permission) do
+    cond do
+      DelegationInvalidator.verify_for_merge(c.patch, c.commenter) == :deny ->
+        true
+
+      not Permission.permission?(required_permission, c.commenter, c.patch) ->
+        permission_denied(c)
+        true
+
+      true ->
+        false
+    end
   end
 
   defp try?({:try, _}), do: true
