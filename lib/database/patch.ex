@@ -61,6 +61,23 @@ defmodule BorsNG.Database.Patch do
     |> unique_constraint(:pr_xref, name: :patches_pr_xref_index, match: :suffix)
   end
 
+  @doc "`base?/2`, for a guard."
+  defguard is_base(patch, base)
+           when is_binary(base) and
+                  (patch.into_branch == base or patch.retargeted_from == base)
+
+  @doc """
+  Whether `base` is the base a person gave this pull request: the base it
+  has, or the one bors moved it from when it queued the pull request's
+  bundle (`retargeted_from`, which a person's later change of base forgets).
+
+  An approval is for the pull request into the base it had when it was given:
+  what a pull request changes depends on its base. So an approval given for
+  `base` counts for the pull request as it is only if this holds.
+  """
+  @spec base?(t, binary | nil) :: boolean
+  def base?(%Patch{} = patch, base), do: is_base(patch, base)
+
   @spec all_for_batch(Batch.id()) :: Ecto.Queryable.t()
   def all_for_batch(batch_id) do
     from(p in Patch,

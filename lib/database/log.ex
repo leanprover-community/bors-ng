@@ -29,9 +29,10 @@ defmodule BorsNG.Database.Log do
     belongs_to(:patch, Patch)
     belongs_to(:user, User)
     field(:cmd, Log.Cmd)
-    # The pull request's head when the command was given; nil for rows logged
-    # before bors recorded it.
+    # The pull request's head and base when the command was given; nil for
+    # rows logged before bors recorded them.
     field(:commit, :string)
+    field(:into_branch, :string)
     timestamps()
   end
 end

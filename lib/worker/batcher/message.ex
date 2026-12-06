@@ -203,6 +203,11 @@ defmodule BorsNG.Worker.Batcher.Message do
     "Not queued: this pull request was pushed to after it was approved, so bors did not queue the new commits. Approve them with `bors r+`."
   end
 
+  # An approval is queued only into the base it was given for.
+  def generate_message({:approval_base_changed, approved_into}) do
+    "Not queued: this pull request's base was changed after it was approved, and the approval was for the pull request into `#{approved_into}`. Approve it again with `bors r+`."
+  end
+
   def generate_message(:try_head_moved) do
     "Not started: this pull request was pushed to after `bors try` was asked, so bors did not build the new commits. Run `bors try` again to build them."
   end
@@ -213,7 +218,12 @@ defmodule BorsNG.Worker.Batcher.Message do
   end
 
   def generate_message({:retry_refused, :head_unknown}) do
-    ":-1: bors did not run `bors retry`: the approval it would repeat was given before bors recorded which commit an approval is for, so it cannot tell whether this pull request has been pushed to since. Approve it again with `bors r+`."
+    ":-1: bors did not run `bors retry`: the approval it would repeat was given before bors recorded which commit and base an approval is for, so it cannot tell whether this pull request has been pushed to or retargeted since. Approve it again with `bors r+`."
+  end
+
+  # `bors retry` replays an approval only into the base it was given for.
+  def generate_message({:retry_refused, :retargeted_since, approved_into}) do
+    ":-1: bors did not run `bors retry`: the approval it would repeat was given when this pull request's base was `#{approved_into}`, and the base has been changed since. Approve it again with `bors r+`."
   end
 
   # `bors retry` replays an approval only if whoever gave it could give it now.

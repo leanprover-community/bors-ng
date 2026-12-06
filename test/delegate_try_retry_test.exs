@@ -572,10 +572,11 @@ defmodule BorsNG.DelegateTryRetryTest do
   end
 
   describe "the log" do
-    test "records the head a command was given at", %{patch: patch, reviewer: reviewer} do
+    test "records the head and the base a command was given for",
+         %{patch: patch, reviewer: reviewer} do
       Logging.log_cmd(patch, reviewer, :activate)
 
-      assert {%User{login: "reviewer"}, :activate, @h1} =
+      assert {%User{login: "reviewer"}, :activate, @h1, "master"} =
                Logging.most_recent_replayable(patch)
 
       assert {%User{login: "reviewer"}, :activate} = Logging.most_recent_cmd(patch)

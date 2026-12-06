@@ -425,10 +425,21 @@ defmodule BorsNG.WebhookController do
   defp sync_pr(project, pr, action) do
     stored = Repo.get_by(Patch, project_id: project.id, pr_xref: pr.number)
 
-    # Read before the sync, which ends a retargeted patch's delegations.
-    delegated_at_old_base =
-      stored != nil and Syncer.retargeted?(stored, pr) and
-        Permission.patch_has_active_delegation?(stored.id)
+    # Read before the sync, which ends a retargeted patch's delegations and
+    # drops the approval it holds for its bundle.
+    retargeted = stored != nil and Syncer.retargeted?(stored, pr)
+
+    ended_at_old_base =
+      if retargeted do
+        [
+          delegations: Permission.patch_has_active_delegation?(stored.id),
+          held_approval: stored.bundle_reviewer != nil
+        ]
+        |> Enum.filter(&elem(&1, 1))
+        |> Keyword.keys()
+      else
+        []
+      end
 
     patch = Syncer.sync_patch(project.id, pr)
 
@@ -442,28 +453,50 @@ defmodule BorsNG.WebhookController do
       pushed(project, patch)
     end
 
-    if delegated_at_old_base, do: base_changed(project, patch, stored.into_branch)
+    if ended_at_old_base != [],
+      do: base_changed(project, patch, stored.into_branch, ended_at_old_base)
 
     patch
   end
 
   # The sync ended the delegations of a pull request whose base a person
-  # changed (`Syncer.sync_patch/2`). Say so, and take the `delegated` label
-  # off. The other paths that sync a patch end them silently.
-  defp base_changed(project, patch, old_base) do
-    Labeler.reconcile_delegated(patch)
+  # changed, and dropped the approval it held for its bundle
+  # (`Syncer.sync_patch/2`). Say which, and take the `delegated` label off.
+  # The other paths that sync a patch end them silently.
+  defp base_changed(project, patch, old_base, ended) do
+    if :delegations in ended, do: Labeler.reconcile_delegated(patch)
 
     project.repo_xref
     |> Project.installation_connection(Repo)
-    |> GitHub.post_comment!(patch.pr_xref, base_changed_message(old_base, patch.into_branch))
+    |> GitHub.post_comment!(
+      patch.pr_xref,
+      base_changed_message(old_base, patch.into_branch, ended)
+    )
   end
 
   @doc false
-  def base_changed_message(old_base, new_base) do
+  def base_changed_message(old_base, new_base, ended \\ [:delegations]) do
     ":no_entry_sign: This pull request's base changed from `#{old_base}` to `#{new_base}`, " <>
-      "so I removed its delegations: a delegation is for the pull request into the base " <>
+      base_change_ended(ended)
+  end
+
+  defp base_change_ended([:delegations]) do
+    "so I removed its delegations: a delegation is for the pull request into the base " <>
       "it had, whose `bors.toml` says which paths it covers. To delegate again, reply " <>
       "with `bors d+` (to delegate the PR author) or `bors d=list,of,github,usernames`."
+  end
+
+  defp base_change_ended([:held_approval]) do
+    "so I discarded the approval it held for its linked bundle: an approval is for the " <>
+      "pull request into the base it had. To approve it again, reply with `bors r+`."
+  end
+
+  defp base_change_ended([:delegations, :held_approval]) do
+    "so I removed its delegations and discarded the approval it held for its linked " <>
+      "bundle: both are for the pull request into the base it had, whose `bors.toml` " <>
+      "says which paths a delegation covers. To delegate again, reply with `bors d+` " <>
+      "(to delegate the PR author) or `bors d=list,of,github,usernames`; to approve " <>
+      "it again, reply with `bors r+`."
   end
 
   # What a push does: cancel the patch's batch and try, and re-check its

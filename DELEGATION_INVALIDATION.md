@@ -209,6 +209,10 @@ retry cannot restore the approval the push cancelled, and the new head needs
 a fresh `r+`, which goes through the gate. A replayed try is asked for by
 whoever retries, and meets the gate a `bors try` from them would.
 
+The log records the base as well, and an approval is replayed only into the
+base it was given for (see
+[An approval is for a head and a base](#an-approval-is-for-a-head-and-a-base)).
+
 At the same head, the approval is repeated only if whoever gave it could give
 it now. A retry comes after the approval stopped standing (a failed build, a
 timeout, a conflict), so it is a new approval in an old name, and not the
@@ -244,6 +248,9 @@ This is deliberate:
   failed) is in no batch for the push to cancel: the poll compares the head
   with the one the wait began at, and a push ends the wait. `bors retry` does
   not replay an approval at a head pushed since it was given (see above).
+  The same holds for the base, which the pull request's author can change
+  with no push (see
+  [below](#an-approval-is-for-a-head-and-a-base)).
 - Any reviewer can retract a standing approval at any time with `bors r-`.
 - The residual cases — manual `delegate-`, timed expiry — are administrative:
   the delegate was entitled when they approved.
@@ -280,7 +287,8 @@ in one transaction with the new base: a command that reads the new base finds
 no delegation, and one that read the old base is checked against the old
 base's lists. It therefore does not depend on the `edited` webhook arriving;
 the webhook path (`sync_pr/3` in `webhook_controller.ex`) adds the comment
-and reconciles the label. Like any revocation, it voids no standing approval.
+and reconciles the label. As a revocation it voids no standing approval; what
+the change of base itself does to an approval is the next section.
 
 A base that bors changed itself is not a person's choice and ends nothing:
 bors retargets the members of a bundle when it queues them, and records the
@@ -289,7 +297,40 @@ no difference. Two cases do end the delegations though no person chose the
 base. If that echo outruns bors's own write, the sync takes the base for a
 person's. And when a base branch is deleted after its pull request merged,
 GitHub (or bors, with `update_base_for_deletes`) retargets the pull requests
-that were based on it, and bors does not record that. Both cost a `bors d+`.
+that were based on it, and bors does not record that. Both cost a `bors d+`,
+and a `bors r+` where an approval was held or waiting.
+
+### An approval is for a head and a base
+
+This is not about delegations alone: it holds for a reviewer's approval too,
+and it is here because the two bindings were written together.
+
+An approval is of what the pull request changes. That depends on its head,
+and as much on its base: a pull request into `side` shows what it adds to
+`side`, and merged into `master` it brings everything that `side` has and
+`master` lacks, which no reviewer of it was shown. The author chooses both,
+at any time. So bors takes an approval as given for the head and the base
+the pull request had when the command was handled, and uses it for nothing
+else:
+
+| Where the approval is | A push | A change of base by a person |
+|---|---|---|
+| On its way to the batcher (`Batcher.reviewed/5` carries both) | Not queued | Not queued |
+| Waiting to be queued (the prerun poll, `prerun_wait/3`) | Ends the wait | Ends the wait |
+| Held for the rest of its bundle (`bundle_reviewer` on the row) | Dropped, by the push's cancel | Dropped, in the write that stores the new base (`Syncer.sync_patch/2`) |
+| In a waiting or running batch | Cancelled | Stays: the batch merges into the branch it was made for, which is the approved one |
+| In the log, for `bors retry` to repeat (`log.commit`, `log.into_branch`) | Not repeated | Not repeated |
+
+"The base it had" allows for the one move that no person makes: when bors
+queues a stacked bundle it moves each member's base to the bundle's target
+and keeps the old one in `retargeted_from`, which a person's later change of
+base forgets. An approval given for either counts (`Patch.base?/2`), so a
+retry after a bundle's failed build still repeats its members' approvals. A
+base changed and changed back is the approval's base again.
+
+A pull request whose base changes while it is queued is merged into the old
+base, and GitHub then shows it open against the new one. bors has always
+done that; it is left alone because the merge is the approved one.
 
 ## GitHub API file ceilings
 

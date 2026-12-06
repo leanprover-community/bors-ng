@@ -1177,12 +1177,12 @@ defmodule BorsNG.Command do
     run(c, {:activate_by, c.commenter.login})
   end
 
-  # The head this command saw, which a delegate's gate checked and the log
-  # records: a push since then leaves the patch unqueued rather than queue
-  # commits nobody approved.
+  # The head and the base this command saw, which a delegate's gate checked
+  # and the log records: a push or a change of base since then leaves the
+  # patch unqueued rather than queue what nobody approved.
   def run(c, {:activate_by, username}) do
     batcher = Batcher.Registry.get(c.project.id)
-    Batcher.reviewed(batcher, c.patch.id, username, c.patch.commit)
+    Batcher.reviewed(batcher, c.patch.id, username, c.patch.commit, c.patch.into_branch)
   end
 
   def run(c, {:set_is_single, is_single}) do
@@ -1377,6 +1377,9 @@ defmodule BorsNG.Command do
   # - An approval is of the head it was given at: a new head needs a new
   #   `bors r+`, which meets the merge-time gate. A push already cancels the
   #   approval's batch; this keeps a retry from restoring it.
+  # - An approval is of the pull request into the base it had: what a pull
+  #   request changes depends on its base. A base that bors moved for the
+  #   patch's bundle is not another.
   # - An approval is repeated now, so its giver must be able to give it now:
   #   a delegate by a delegation that still holds, a reviewer by a place on
   #   the project. A delegate's meets the merge-time gate again, as a new
@@ -1385,8 +1388,8 @@ defmodule BorsNG.Command do
   #   gate a `bors try` from them would meet.
   def run(c, :retry) do
     case Logging.most_recent_replayable(c.patch) do
-      {commenter, cmd, commit} ->
-        replay(c, commenter, cmd, commit)
+      {commenter, cmd, commit, base} ->
+        replay(c, commenter, cmd, {commit, base})
 
       nil ->
         c.project.repo_xref
@@ -1404,16 +1407,21 @@ defmodule BorsNG.Command do
     )
   end
 
-  # `approved_at` is nil for an approval logged before bors recorded heads:
-  # whether it was pushed to since cannot be told, so it is not replayed.
-  defp replay(c, approver, cmd, approved_at)
+  # `approved_at` and `approved_into` are the head and the base the approval
+  # was given for. Either is nil for an approval logged before bors recorded
+  # it: whether the pull request was pushed to or retargeted since cannot be
+  # told, so it is not replayed.
+  defp replay(c, approver, cmd, {approved_at, approved_into})
        when cmd == :activate or (is_tuple(cmd) and elem(cmd, 0) == :activate_by) do
     cond do
-      is_nil(approved_at) ->
+      is_nil(approved_at) or is_nil(approved_into) ->
         retry_refused(c, {:retry_refused, :head_unknown})
 
       approved_at != c.patch.commit ->
         retry_refused(c, {:retry_refused, :pushed_since, approved_at})
+
+      not Patch.base?(c.patch, approved_into) ->
+        retry_refused(c, {:retry_refused, :retargeted_since, approved_into})
 
       true ->
         # The gate first: it revokes a delegation that no longer covers the
@@ -1436,7 +1444,7 @@ defmodule BorsNG.Command do
   end
 
   # `c.commenter` is whoever retries: the gate asks about them.
-  defp replay(c, commenter, {:try, _} = cmd, _commit) do
+  defp replay(c, commenter, {:try, _} = cmd, _given_for) do
     unless try_denied?(c) do
       run(%{c | commenter: commenter}, cmd)
     end
