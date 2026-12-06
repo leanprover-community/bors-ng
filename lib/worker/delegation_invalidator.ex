@@ -159,6 +159,21 @@ defmodule BorsNG.Worker.DelegationInvalidator do
   @spec verify_for_try(Patch.t(), User.t()) :: :ok | :deny
   def verify_for_try(patch, user), do: verify(patch, user, :try)
 
+  @doc """
+  Synchronous gate before `bors retry` repeats an approval, called with
+  whoever gave the approval, not whoever retries.
+
+  A retry queues the approval again, so the delegation it was given under is
+  checked as for a new `bors r+` from its giver: the base branch's lists may
+  have changed since, and the push-path check may have failed open. The check
+  is `verify_for_merge/2`'s, with its side effects. Only the messages for a
+  check that could not be made differ. Like `verify_for_merge/2` it passes
+  someone with no delegation to check: the caller asks whether they may
+  approve at all.
+  """
+  @spec verify_for_replay(Patch.t(), User.t()) :: :ok | :deny
+  def verify_for_replay(patch, user), do: verify(patch, user, :replay)
+
   defp verify(patch, user, action) do
     patch = Repo.preload(patch, :project)
 
@@ -255,6 +270,12 @@ defmodule BorsNG.Worker.DelegationInvalidator do
       "covers them. Please run `bors try` again in a moment."
   end
 
+  defp unverifiable_message(:replay) do
+    ":warning: Couldn't repeat an approval given via delegation: bors was unable to read " <>
+      "this pull request's changes from GitHub just now, so it can't confirm the " <>
+      "delegation still covers them. Please run `bors retry` again in a moment."
+  end
+
   defp config_unreadable_message(:merge) do
     ":warning: Couldn't approve via delegation: bors could not read a valid `bors.toml` " <>
       "from the base branch just now, so it can't tell which paths the delegation " <>
@@ -265,6 +286,12 @@ defmodule BorsNG.Worker.DelegationInvalidator do
     ":warning: Couldn't start a try via delegation: bors could not read a valid " <>
       "`bors.toml` from the base branch just now, so it can't tell which paths the " <>
       "delegation covers. Please run `bors try` again in a moment."
+  end
+
+  defp config_unreadable_message(:replay) do
+    ":warning: Couldn't repeat an approval given via delegation: bors could not read a " <>
+      "valid `bors.toml` from the base branch just now, so it can't tell which paths the " <>
+      "delegation covers. Please run `bors retry` again in a moment."
   end
 
   # Classify a single delegation against the current head.

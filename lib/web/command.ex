@@ -1359,6 +1359,10 @@ defmodule BorsNG.Command do
   # - An approval is of the head it was given at: a new head needs a new
   #   `bors r+`, which meets the merge-time gate. A push already cancels the
   #   approval's batch; this keeps a retry from restoring it.
+  # - An approval is repeated now, so its giver must be able to give it now:
+  #   a delegate by a delegation that still holds, a reviewer by a place on
+  #   the project. A delegate's meets the merge-time gate again, as a new
+  #   `bors r+` would.
   # - A try is asked for now, by whoever retries, so it meets the delegation
   #   gate a `bors try` from them would meet.
   def run(c, :retry) do
@@ -1386,19 +1390,30 @@ defmodule BorsNG.Command do
   # whether it was pushed to since cannot be told, so it is not replayed.
   defp replay(c, approver, cmd, approved_at)
        when cmd == :activate or (is_tuple(cmd) and elem(cmd, 0) == :activate_by) do
-    refusal =
-      cond do
-        is_nil(approved_at) -> {:retry_refused, :head_unknown}
-        approved_at != c.patch.commit -> {:retry_refused, :pushed_since, approved_at}
-        true -> nil
-      end
+    cond do
+      is_nil(approved_at) ->
+        retry_refused(c, {:retry_refused, :head_unknown})
 
-    if refusal do
-      c.project.repo_xref
-      |> Project.installation_connection(Repo)
-      |> GitHub.post_comment!(c.pr_xref, Batcher.Message.generate_message(refusal))
-    else
-      run(%{c | commenter: approver}, cmd)
+      approved_at != c.patch.commit ->
+        retry_refused(c, {:retry_refused, :pushed_since, approved_at})
+
+      true ->
+        # The gate first: it revokes a delegation that no longer covers the
+        # head, and passes someone it finds no delegation to check. The plain
+        # check after it then sees the giver as they stand when it answers.
+        gate = DelegationInvalidator.verify_for_replay(c.patch, approver)
+
+        cond do
+          not Permission.permission?(:reviewer, approver, c.patch) ->
+            retry_refused(c, {:retry_refused, :approver, approver.login})
+
+          # The delegation could not be checked, and the gate has said so.
+          gate == :deny ->
+            :ok
+
+          true ->
+            run(%{c | commenter: approver}, cmd)
+        end
     end
   end
 
@@ -1409,6 +1424,12 @@ defmodule BorsNG.Command do
     end
 
     :ok
+  end
+
+  defp retry_refused(c, refusal) do
+    c.project.repo_xref
+    |> Project.installation_connection(Repo)
+    |> GitHub.post_comment!(c.pr_xref, Batcher.Message.generate_message(refusal))
   end
 
   # `run/1` has already resolved the login, so this is a database hit.
