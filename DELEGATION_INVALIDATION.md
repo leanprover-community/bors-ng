@@ -93,15 +93,16 @@ config is read from is the same branch a delegated `r+` would merge into, so the
 only person who can weaken a branch's delegation rules is someone who can already
 push to that branch.
 
-Because the rules are per-base-branch they can differ between branches, and a
-PR's base can change mid-flight — bors updates `into_branch` on the
-`pull_request` *edited* webhook (`Syncer.sync_patch`). A live delegation is
-therefore re-evaluated under the **new** base branch's `[delegation]` options
-after a retarget: its `restrict_to_paths` / `invalidate_on_paths` / expiry may
-differ from the branch it was granted under. To avoid surprises, keep the
-`[delegation]` options uniform across the branches bors manages (`LIFECYCLE_LABELS.md`
-notes the same per-branch consideration for the `delegated` label name). See
-[Known limitations](#known-limitations).
+That argument is about who writes a branch's rules. Which branch's rules
+apply is another matter: GitHub lets a pull request's author change its base
+to any branch of the repository, and bors stores the base it is given
+(`Syncer.sync_patch/2`). The rules are per-base-branch and can differ between
+branches, and a branch cut before the `[delegation]` table was added has none.
+
+So **a delegation is for the pull request into the base it had, and a change
+of base by a person ends it**, like a draft or a close (see
+[below](#on-close-convert-to-draft-or-a-change-of-base-full-wipe)). The
+delegation is never re-evaluated under another branch's options.
 
 ## Deciding what's acceptable
 
@@ -259,16 +260,36 @@ repeat the old one, see above). The rule, in one line:
 approvals.** The standing-approval check backing these messages is
 `BorsNG.Database.Context.Delegation.standing_approval?/2`.
 
-### On close or convert-to-draft (full wipe)
+### On close, convert-to-draft or a change of base (full wipe)
 
-Two lifecycle events drop a PR's delegations outright, independent of the
-path-based checks above: **converting the PR to a draft** and **closing it
-without merging**. Both signal the PR is no longer an active candidate to merge
-under the granted trust, so bors wipes every delegation on the patch (and
+Three lifecycle events drop a PR's delegations outright, independent of the
+path-based checks above: **converting the PR to a draft**, **closing it
+without merging**, and **changing its base branch**.
+
+The first two signal the PR is no longer an active candidate to merge under
+the granted trust, so bors wipes every delegation on the patch (and
 reconciles the `delegated` label off). A PR that bors *merges* is left alone —
 its delegations simply expire and are swept normally. These wipes live in the
 `do_webhook_pr` handler; see `LIFECYCLE_LABELS.md` (the `delegated`
 reconcile-points table) for the full lifecycle.
+
+A change of base moves the pull request onto another branch's `[delegation]`
+options (see [bors.toml provenance](#borstoml-provenance)). The wipe is in
+`Syncer.sync_patch/2`, where every base that comes from GitHub is stored, and
+in one transaction with the new base: a command that reads the new base finds
+no delegation, and one that read the old base is checked against the old
+base's lists. It therefore does not depend on the `edited` webhook arriving;
+the webhook path (`sync_pr/3` in `webhook_controller.ex`) adds the comment
+and reconciles the label. Like any revocation, it voids no standing approval.
+
+A base that bors changed itself is not a person's choice and ends nothing:
+bors retargets the members of a bundle when it queues them, and records the
+new base on the row before GitHub's `edited` event echoes it, so the sync sees
+no difference. Two cases do end the delegations though no person chose the
+base. If that echo outruns bors's own write, the sync takes the base for a
+person's. And when a base branch is deleted after its pull request merged,
+GitHub (or bors, with `update_base_for_deletes`) retargets the pull requests
+that were based on it, and bors does not record that. Both cost a `bors d+`.
 
 ## GitHub API file ceilings
 
@@ -443,11 +464,11 @@ issued.
   authored path is un-mergeable by a delegate by design: the truncation hides
   whether that path is new, so bors fails safe.
 - **Per-branch config and retargeting.** `[delegation]` options are read from
-  the PR's current base branch, so retargeting a PR (GitHub's *edit base*) moves
-  it onto that branch's rules — a delegation granted under one branch's
-  `restrict_to_paths` / expiry is re-evaluated under the new branch's on the next
-  push or `r+`. Keeping the options uniform across managed branches avoids the
-  surprise; see [bors.toml provenance](#borstoml-provenance).
+  the PR's base branch, and retargeting a PR (GitHub's *edit base*) ends its
+  delegations rather than moving them onto the new branch's rules; see
+  [bors.toml provenance](#borstoml-provenance). A delegation given on a pull
+  request whose base has no `[delegation]` table is still unrestricted, by
+  that branch's choice: whoever delegates there delegates everything.
 
 See also [bors-ng/rfcs](https://github.com/bors-ng/rfcs) for broader design
 documentation.

@@ -92,6 +92,7 @@ delegation is gone. Reconcile points:
 | Sensitive-path revoke | the revoke path in `lib/worker/delegation_invalidator.ex` |
 | Convert-to-draft (wipes delegations) | the `converted_to_draft` clause of `do_webhook_pr`, after `undelegate_patch` |
 | Close without merging (wipes delegations) | the `closed` clause of `do_webhook_pr`, when `pr.merged` is false |
+| Change of base by a person (wipes delegations) | `sync_pr/3` in `lib/web/controllers/webhook_controller.ex`, after `Syncer.sync_patch/2` ended them |
 
 Closing a PR without merging now also **wipes its delegations** (mirroring the
 convert-to-draft path), so the label comes off an abandoned PR. A PR that bors
