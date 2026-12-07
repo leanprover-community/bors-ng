@@ -2187,8 +2187,10 @@ defmodule BorsNG.Worker.Batcher do
   # in no batch, so the cancel that a push or a `bors r-` casts finds nothing
   # to cancel, and the poll checks for itself:
   #
-  # - A `bors r-` since ends the wait, and an approval given again at another
-  #   head ends it in favour of that approval's own wait. Both are read from
+  # - A `bors r-` since ends the wait, as do a close and a draft since, which
+  #   end the approval as it does (even if the pull request was reopened or
+  #   made ready for review again), and an approval given again at another
+  #   head ends it in favour of that approval's own wait. All are read from
   #   the log, and say nothing.
   # - A push since ends it: the approval is of the head the wait began at,
   #   and a new head needs a new approval, as a push cancels a queued patch.

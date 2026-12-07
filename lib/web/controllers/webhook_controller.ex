@@ -70,6 +70,7 @@ defmodule BorsNG.WebhookController do
   alias BorsNG.Worker.Labeler
   alias BorsNG.Command
   alias BorsNG.Database.Batch
+  alias BorsNG.Database.Context.Logging
   alias BorsNG.Database.Context.Permission
   alias BorsNG.Database.Installation
   alias BorsNG.Database.Patch
@@ -543,6 +544,10 @@ defmodule BorsNG.WebhookController do
     {delegation_count, _} = Permission.undelegate_patch(patch.id)
     Labeler.reconcile_delegated(patch)
 
+    # A draft ends the approval as `bors r-` does, whether it is queued,
+    # waiting to be queued, or left by a failed build for `bors retry`.
+    Logging.log_approval_ended(patch, :draft)
+
     # Cancel unconditionally. Even with no batch, a bundled patch may hold
     # an approval while its siblings catch up. A draft cannot keep it. If
     # there is nothing to revoke, this is a no-op.
@@ -594,6 +599,12 @@ defmodule BorsNG.WebhookController do
   def do_webhook_pr(_conn, %{action: "closed", project: project, patch: p, pr: pr}) do
     Project.ping!(project.id)
     Repo.update!(Patch.changeset(p, %{open: false}))
+
+    # A close ends the approval as `bors r-` does, so that a reopen does not
+    # bring it back for `bors retry` or for a wait to queue it. A bors merge
+    # also arrives here, and has no approval left to end.
+    unless pr.merged, do: Logging.log_approval_ended(p, :closed)
+
     # Ensure a closed PR is removed from any waiting/running batches and try jobs
     batcher = Batcher.Registry.get(project.id)
     # Batcher.cancel is the same as running bors r-

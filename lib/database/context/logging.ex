@@ -19,6 +19,26 @@ defmodule BorsNG.Database.Context.Logging do
     |> Repo.insert!()
   end
 
+  @doc """
+  Records that the pull request was closed without being merged (`:closed`)
+  or made a draft (`:draft`), which ends its approval as `bors r-` does: a
+  later `bors retry` finds nothing to repeat (`most_recent_replayable/1`),
+  and a wait to queue the approval ends at its next poll (`last_approval/1`).
+  Logged by bors itself, under no user: who closed the pull request or made
+  it a draft is not what ends the approval.
+  """
+  @spec log_approval_ended(Patch.t(), :closed | :draft) :: Log.t()
+  def log_approval_ended(patch, reason) when reason in [:closed, :draft] do
+    %Log{
+      patch_id: patch.id,
+      user_id: nil,
+      cmd: {:approval_ended, reason},
+      commit: patch.commit,
+      into_branch: patch.into_branch
+    }
+    |> Repo.insert!()
+  end
+
   @spec most_recent_cmd(Patch.t()) :: {User.t(), BorsNG.Command.cmd()} | nil
   def most_recent_cmd(patch) do
     case most_recent_replayable(patch) do
@@ -44,10 +64,11 @@ defmodule BorsNG.Database.Context.Logging do
   end
 
   @doc """
-  The last approval (`bors r+`, `bors r=`) or withdrawal (`bors r-`) logged
-  for the patch: `{:approved, commit, base}`, with the head and the base it
-  was given for (each nil for one logged before bors recorded it),
-  `:withdrawn`, or nil if there is neither.
+  The last approval (`bors r+`, `bors r=`) or withdrawal logged for the
+  patch: `{:approved, commit, base}`, with the head and the base it was
+  given for (each nil for one logged before bors recorded it), `:withdrawn`
+  for `bors r-` or for a close or a draft that ended the approval
+  (`log_approval_ended/2`), or nil if there is neither.
   """
   @spec last_approval(Patch.t()) ::
           {:approved, binary | nil, binary | nil} | :withdrawn | nil
@@ -58,6 +79,7 @@ defmodule BorsNG.Database.Context.Logging do
     |> Repo.all()
     |> Enum.find_value(fn
       %Log{cmd: :deactivate} -> :withdrawn
+      %Log{cmd: {:approval_ended, _}} -> :withdrawn
       %Log{cmd: :activate} = log -> {:approved, log.commit, log.into_branch}
       %Log{cmd: {:activate_by, _}} = log -> {:approved, log.commit, log.into_branch}
       _ -> nil
@@ -67,7 +89,8 @@ defmodule BorsNG.Database.Context.Logging do
   # Walk the command history from most recent to oldest.
   # - Return {:activate} / {:try, _} immediately — these are replayable.
   # - Return nil on :deactivate / :try_cancel — the last intent was to stop;
-  #   do not replay past a deliberate cancellation.
+  #   do not replay past a deliberate cancellation. A close that is not a
+  #   merge, or a draft, stops it too (`log_approval_ended/2`).
   # - Skip :retry and all other commands (ping, delegate, priority, etc.).
   defp find_replayable_cmd([]), do: nil
 
@@ -86,5 +109,6 @@ defmodule BorsNG.Database.Context.Logging do
 
   defp stop_search?(:deactivate), do: true
   defp stop_search?(:try_cancel), do: true
+  defp stop_search?({:approval_ended, _}), do: true
   defp stop_search?(_), do: false
 end
