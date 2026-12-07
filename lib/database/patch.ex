@@ -27,6 +27,9 @@ defmodule BorsNG.Database.Patch do
     belongs_to(:author, User)
     belongs_to(:bundle, PatchBundle)
     field(:bundle_reviewer, :string)
+    # Who gave the approval held in `bundle_reviewer`: the name the batch
+    # records, which `bors r=` sets to other names.
+    belongs_to(:bundle_approver, User)
     belongs_to(:stacked_on, Patch)
     field(:head_ref, :string)
     field(:retargeted_from, :string)
@@ -54,6 +57,7 @@ defmodule BorsNG.Database.Patch do
       :is_draft,
       :bundle_id,
       :bundle_reviewer,
+      :bundle_approver_id,
       :stacked_on_id,
       :head_ref,
       :retargeted_from

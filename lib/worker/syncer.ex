@@ -214,7 +214,8 @@ defmodule BorsNG.Worker.Syncer do
     data = forget_stale_retarget(data, patch, pr)
 
     if retargeted?(patch, pr) do
-      changeset = Patch.changeset(patch, Map.put(data, :bundle_reviewer, nil))
+      changeset =
+        Patch.changeset(patch, Map.merge(data, %{bundle_reviewer: nil, bundle_approver_id: nil}))
 
       {:ok, patch} =
         Repo.transaction(fn ->

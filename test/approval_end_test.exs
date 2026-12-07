@@ -12,15 +12,20 @@ defmodule BorsNG.ApprovalEndTest do
   use BorsNG.ConnCase
 
   alias BorsNG.Database.Batch
+  alias BorsNG.Command
+  alias BorsNG.Database.Context.Delegation
+  alias BorsNG.Database.Context.Permission
   alias BorsNG.Database.Installation
   alias BorsNG.Database.LinkMemberProject
   alias BorsNG.Database.LinkPatchBatch
   alias BorsNG.Database.LinkUserProject
   alias BorsNG.Database.Log
   alias BorsNG.Database.Patch
+  alias BorsNG.Database.PatchBundle
   alias BorsNG.Database.Project
   alias BorsNG.Database.Repo
   alias BorsNG.Database.User
+  alias BorsNG.Database.UserPatchDelegation
   alias BorsNG.GitHub
   alias BorsNG.Worker.Attemptor
   alias BorsNG.Worker.Batcher
@@ -55,6 +60,10 @@ defmodule BorsNG.ApprovalEndTest do
   @waiting Message.generate_message({:preflight, :waiting})
   @duplicate Message.generate_message({:preflight, :duplicate})
   @nothing_to_retry "Nothing to retry."
+  @bundle_waiting Message.generate_message({:bundle_waiting, [2]})
+  @bundle_waiting_for_1 Message.generate_message({:bundle_waiting, [1]})
+  @last_unapproved Message.generate_message({:bundle_last_unapproved, :awaiting_review})
+  @giver_gone Message.generate_message({:approval_giver_gone, "pr_author"})
 
   setup do
     inst = Repo.insert!(%Installation{installation_xref: @inst})
@@ -158,6 +167,7 @@ defmodule BorsNG.ApprovalEndTest do
   defp mock, do: Map.fetch!(GitHub.ServerMock.get_state(), @conn)
   defp branch(name), do: mock().branches[name]
   defp comments(number \\ 1), do: mock().comments[number]
+  defp commented?(text, number \\ 1), do: Enum.any?(comments(number), &(&1 =~ text))
 
   defp pr(number, fields \\ []) do
     struct!(
@@ -177,6 +187,25 @@ defmodule BorsNG.ApprovalEndTest do
       },
       fields
     )
+  end
+
+  defp delegate!(user, patch, expires_in \\ 86_400) do
+    Repo.insert!(%UserPatchDelegation{
+      user_id: user.id,
+      patch_id: patch.id,
+      expires_at:
+        NaiveDateTime.utc_now()
+        |> NaiveDateTime.add(expires_in, :second)
+        |> NaiveDateTime.truncate(:second),
+      delegated_at_commit: @h0
+    })
+  end
+
+  defp delegations, do: Repo.all(UserPatchDelegation)
+
+  defp expire_delegations do
+    past = NaiveDateTime.utc_now() |> NaiveDateTime.add(-60, :second)
+    Repo.update_all(UserPatchDelegation, set: [expires_at: NaiveDateTime.truncate(past, :second)])
   end
 
   # -- webhooks --------------------------------------------------------------
@@ -285,6 +314,39 @@ defmodule BorsNG.ApprovalEndTest do
     end)
   end
 
+  # Runs `start`, which leads the batcher to activate the bundle, and holds
+  # GitHub when the batcher asks it for #1's labels, the first call of #1's
+  # preflight in that activation: by then the batcher has read the members.
+  # Runs `meanwhile` there, then lets GitHub answer.
+  defp at_bundle_preflight(proj, start, meanwhile) do
+    test = self()
+    github = Process.whereis(BorsNG.GitHub)
+
+    hook = fn
+      _, {:in, {:"$gen_call", _, {:get_labels, _, {1}}}}, _ ->
+        send(test, :held)
+
+        receive do
+          :go -> :done
+        end
+
+      state, _, _ ->
+        state
+    end
+
+    :sys.install(github, {hook, nil})
+
+    try do
+      start.()
+      assert_receive :held, 5_000
+      meanwhile.()
+      send(github, :go)
+      settle(proj)
+    after
+      :sys.remove(github, hook)
+    end
+  end
+
   defp poll_batcher(proj) do
     Repo.update_all(Batch, set: [last_polled: 0])
     pid = batcher(proj)
@@ -326,13 +388,36 @@ defmodule BorsNG.ApprovalEndTest do
 
   # `approver` says `bors r+` at h1, whose own bors.toml makes bors wait for a
   # PR status. Returns the poll that the wait set.
-  defp approve_and_wait(proj, patch, approver) do
-    put_mock(h1: @waiting_toml)
+  # `mock` is the mock to start from: by default, h1 asks for a PR status.
+  defp approve_and_wait(proj, patch, approver, mock \\ [h1: @waiting_toml]) do
+    put_mock(mock)
     poll = poll_set(proj, fn -> say(approver, "bors r+") && settle(proj) end)
     assert nil == queued_link(patch)
     assert @waiting in comments()
     assert {:prerun_poll, 1, _} = poll
     poll
+  end
+
+  # #1 and #2, which `author` opened, are a bundle: neither is queued until
+  # both are approved. Returns them.
+  defp bundle!(proj, patch, author) do
+    bundle = Repo.insert!(PatchBundle.new(proj.id))
+    second = insert_patch(proj, 2, @g1, author)
+
+    for p <- [patch, second] do
+      p |> Patch.changeset(%{bundle_id: bundle.id}) |> Repo.update!()
+    end
+
+    {Repo.get!(Patch, patch.id), Repo.get!(Patch, second.id)}
+  end
+
+  # `approver`'s `bors r+` on #1 is held for the bundle, which waits for #2.
+  defp hold_for_bundle(proj, patch, approver) do
+    say(approver, "bors r+")
+    settle(proj)
+    assert Repo.get!(Patch, patch.id).bundle_reviewer == approver.login
+    assert nil == queued_link(patch)
+    assert commented?(@bundle_waiting)
   end
 
   # -- A. a close or a draft ----------------------------------------------------
@@ -477,5 +562,349 @@ defmodule BorsNG.ApprovalEndTest do
       assert nil == queued_link(patch)
       refute @duplicate in comments()
     end
+  end
+
+  # -- B. an approval in no batch, whose giver may no longer approve -----------
+
+  # An approval in no batch needs its giver's standing to enter one.
+  describe "a delegate's r+ held for its bundle" do
+    test "then `bors d-`: it is discarded, and the reply says so; #2 approved, the bundle waits for #1",
+         %{proj: proj, patch: patch, author: delegate, reviewer: reviewer} do
+      delegate!(delegate, patch)
+      {patch, second} = bundle!(proj, patch, delegate)
+      hold_for_bundle(proj, patch, delegate)
+
+      say(reviewer, "bors d-")
+      settle(proj)
+      assert [] == delegations()
+
+      assert commented?(
+               "I discarded the approval pr_author gave under a removed delegation, which this PR held for its bundle. A reviewer can approve it with `bors r+`."
+             )
+
+      refute commented?("still counts")
+      assert %{bundle_reviewer: nil, bundle_approver_id: nil} = Repo.get!(Patch, patch.id)
+
+      say(reviewer, "bors r+", 2)
+      settle(proj)
+
+      assert nil == queued_link(patch)
+      assert nil == queued_link(second)
+      assert commented?(@last_unapproved)
+      assert commented?(@bundle_waiting_for_1, 2)
+
+      # A reviewer's approval of #1 queues the bundle.
+      say(reviewer, "bors r+")
+      settle(proj)
+      assert %{reviewer: "reviewer"} = queued_link(patch)
+      assert %{reviewer: "reviewer"} = queued_link(second)
+    end
+
+    test "then `bors d-=pr_author`: it is discarded, and the reply says so; #2 approved, the bundle waits for #1",
+         %{proj: proj, patch: patch, author: delegate, reviewer: reviewer} do
+      delegate!(delegate, patch)
+      {patch, second} = bundle!(proj, patch, delegate)
+      hold_for_bundle(proj, patch, delegate)
+
+      say(reviewer, "bors d-=pr_author")
+      settle(proj)
+      assert [] == delegations()
+
+      assert commented?(
+               "I discarded the approval pr_author gave, which this PR held for its bundle. A reviewer can approve it with `bors r+`."
+             )
+
+      refute commented?("still counts")
+
+      say(reviewer, "bors r+", 2)
+      settle(proj)
+
+      assert nil == queued_link(patch)
+      assert nil == queued_link(second)
+      assert commented?(@last_unapproved)
+    end
+
+    test "then the delegation expires, before the sweep; #2 approved: it is discarded when the bundle would queue, and bors says so",
+         %{proj: proj, patch: patch, author: delegate, reviewer: reviewer} do
+      delegate!(delegate, patch)
+      {patch, second} = bundle!(proj, patch, delegate)
+      hold_for_bundle(proj, patch, delegate)
+
+      expire_delegations()
+
+      say(reviewer, "bors r+", 2)
+      settle(proj)
+
+      assert nil == queued_link(patch)
+      assert nil == queued_link(second)
+      assert Message.generate_message({:held_approval_dropped, "pr_author"}) in comments()
+      assert %{bundle_reviewer: nil} = Repo.get!(Patch, patch.id)
+      assert commented?(@last_unapproved)
+      assert commented?(@bundle_waiting_for_1, 2)
+    end
+
+    test "then the delegation expires and the sweep runs: the notice says it is discarded; #2 approved, the bundle waits for #1",
+         %{proj: proj, patch: patch, author: delegate, reviewer: reviewer} do
+      delegate!(delegate, patch)
+      {patch, second} = bundle!(proj, patch, delegate)
+      hold_for_bundle(proj, patch, delegate)
+
+      expire_delegations()
+      Delegation.sweep()
+      assert [] == delegations()
+      assert commented?("Delegation for @pr_author on this PR has expired")
+
+      assert commented?(
+               "I discarded the approval @pr_author gave, which this PR held for its bundle. A reviewer can approve it with `bors r+`."
+             )
+
+      refute commented?("still counts")
+      assert %{bundle_reviewer: nil} = Repo.get!(Patch, patch.id)
+
+      say(reviewer, "bors r+", 2)
+      settle(proj)
+
+      assert nil == queued_link(patch)
+      assert nil == queued_link(second)
+      assert commented?(@last_unapproved)
+    end
+
+    test "and a delegation that expires within a day: the warning says the approval will be discarded",
+         %{proj: proj, patch: patch, author: delegate} do
+      delegate!(delegate, patch, 3_600)
+      {patch, _second} = bundle!(proj, patch, delegate)
+      hold_for_bundle(proj, patch, delegate)
+
+      Delegation.sweep()
+
+      assert commented?("your delegation on this PR expires in less than 24 hours")
+
+      assert commented?(
+               "The approval you gave, which this PR holds for its bundle, will be discarded when the delegation expires, unless the bundle has entered the queue by then."
+             )
+
+      refute commented?("not affected")
+    end
+
+    # The giver is recorded, not read from the name the approval is given
+    # under.
+    test "given as `bors r=reviewer`, then `bors d-`: it is discarded",
+         %{proj: proj, patch: patch, author: delegate, reviewer: reviewer} do
+      delegate!(delegate, patch)
+      {patch, second} = bundle!(proj, patch, delegate)
+
+      say(delegate, "bors r=reviewer")
+      settle(proj)
+      assert %{bundle_reviewer: "reviewer"} = Repo.get!(Patch, patch.id)
+
+      say(reviewer, "bors d-")
+      settle(proj)
+      assert commented?("I discarded the approval pr_author gave under a removed delegation")
+      assert %{bundle_reviewer: nil} = Repo.get!(Patch, patch.id)
+
+      say(reviewer, "bors r+", 2)
+      settle(proj)
+      assert nil == queued_link(patch)
+      assert nil == queued_link(second)
+    end
+
+    # The delegate may still approve, as a reviewer.
+    test "by a delegate who is also a reviewer, then `bors d-`: it stays, and the bundle is queued",
+         %{proj: proj, patch: patch, author: delegate, reviewer: reviewer} do
+      Repo.insert!(%LinkUserProject{user_id: delegate.id, project_id: proj.id})
+      delegate!(delegate, patch)
+      {patch, second} = bundle!(proj, patch, delegate)
+      hold_for_bundle(proj, patch, delegate)
+
+      say(reviewer, "bors d-")
+      settle(proj)
+      assert [] == delegations()
+      refute commented?("I discarded")
+      assert commented?("an approval already given under a removed delegation still counts")
+
+      say(reviewer, "bors r+", 2)
+      settle(proj)
+
+      assert %{reviewer: "pr_author"} = queued_link(patch)
+      assert %{reviewer: "reviewer"} = queued_link(second)
+    end
+
+    # `bors d-` runs outside the batcher, which may be calling GitHub for the
+    # bundle's activation: it reads the members again before queueing them.
+    test "discarded by `bors d-` while the bundle's activation calls GitHub: the bundle is not queued",
+         %{proj: proj, patch: patch, author: delegate, reviewer: reviewer} do
+      delegate!(delegate, patch)
+      {patch, second} = bundle!(proj, patch, delegate)
+      hold_for_bundle(proj, patch, delegate)
+
+      at_bundle_preflight(proj, fn -> say(reviewer, "bors r+", 2) end, fn ->
+        # What `bors d-` does before it replies.
+        delegates = Delegation.delegates(patch.id)
+        Permission.undelegate_patch(patch.id)
+
+        assert {:discarded, "pr_author"} =
+                 Delegation.approval_after_undelegation(patch, delegates)
+      end)
+
+      assert nil == queued_link(patch)
+      assert nil == queued_link(second)
+      assert commented?(@last_unapproved)
+    end
+
+    test "while the bundle waits for #1's statuses, then the delegation expires: it is discarded when they come",
+         %{proj: proj, patch: patch, author: delegate, reviewer: reviewer} do
+      delegate!(delegate, patch)
+      {patch, second} = bundle!(proj, patch, delegate)
+      hold_for_bundle(proj, patch, delegate)
+
+      # #1's statuses are not set: the bundle waits for them.
+      update_mock(&put_in(&1, [:files, @h1, "bors.toml"], @waiting_toml))
+      poll = poll_set(proj, fn -> say(reviewer, "bors r+", 2) && settle(proj) end)
+      assert {:prerun_poll, 1, {:held_approval, _}} = poll
+      assert nil == queued_link(second)
+
+      expire_delegations()
+      set_status(@h1, %{"pr-ci" => :ok})
+      fire(proj, poll)
+
+      assert nil == queued_link(patch)
+      assert nil == queued_link(second)
+      assert Message.generate_message({:held_approval_dropped, "pr_author"}) in comments()
+    end
+  end
+
+  test "a reviewer's r+ held for its bundle, the reviewer then taken off the project: #2 approved, it is discarded",
+       %{proj: proj, patch: patch, author: author, reviewer: reviewer, other: other} do
+    {patch, second} = bundle!(proj, patch, author)
+    hold_for_bundle(proj, patch, reviewer)
+
+    Repo.delete_all(from(l in LinkUserProject, where: l.user_id == ^reviewer.id))
+    Repo.insert!(%LinkUserProject{user_id: other.id, project_id: proj.id})
+
+    say(other, "bors r+", 2)
+    settle(proj)
+
+    assert nil == queued_link(patch)
+    assert nil == queued_link(second)
+    assert Message.generate_message({:held_approval_dropped, "reviewer"}) in comments()
+  end
+
+  describe "a delegate's r+ while bors waits to queue it" do
+    test "for a PR status, then `bors d-`, then the status: the wait ends, and bors says why",
+         %{proj: proj, patch: patch, author: delegate, reviewer: reviewer} do
+      delegate!(delegate, patch)
+      poll = approve_and_wait(proj, patch, delegate)
+
+      say(reviewer, "bors d-")
+      settle(proj)
+      assert [] == delegations()
+      # The wait cannot be told from the database: the reply claims nothing.
+      refute commented?("still counts")
+      refute commented?("I discarded")
+
+      set_status(@h1, %{"pr-ci" => :ok})
+      assert nil == fire(proj, poll)
+
+      assert nil == queued_link(patch)
+      assert @giver_gone in comments()
+    end
+
+    test "after a failed read, then `bors d-`, then the next poll: the wait ends, and bors says why",
+         %{proj: proj, patch: patch, author: delegate, reviewer: reviewer} do
+      delegate!(delegate, patch)
+      poll = approve_and_wait(proj, patch, delegate, get_labels_error: 1)
+
+      say(reviewer, "bors d-")
+      settle(proj)
+      assert [] == delegations()
+
+      assert nil == fire(proj, poll)
+
+      assert nil == queued_link(patch)
+      assert @giver_gone in comments()
+    end
+
+    test "for a PR status, then the delegation expires, before the sweep, then the status: the wait ends, and bors says why",
+         %{proj: proj, patch: patch, author: delegate} do
+      delegate!(delegate, patch)
+      poll = approve_and_wait(proj, patch, delegate)
+
+      expire_delegations()
+
+      set_status(@h1, %{"pr-ci" => :ok})
+      assert nil == fire(proj, poll)
+
+      assert nil == queued_link(patch)
+      assert @giver_gone in comments()
+    end
+
+    # The ordinary use of the wait.
+    test "for a PR status, with the delegation in place: the wait queues it under the delegate",
+         %{proj: proj, patch: patch, author: delegate} do
+      delegate!(delegate, patch)
+      poll = approve_and_wait(proj, patch, delegate)
+
+      set_status(@h1, %{"pr-ci" => :ok})
+      fire(proj, poll)
+
+      assert %{reviewer: "pr_author", patch: %{commit: @h1}} = queued_link(patch)
+    end
+  end
+
+  # What stays: an approval in a waiting or running batch.
+  describe "a delegate's r+ already in a waiting batch" do
+    test "then `bors d-`: it stays, the reply says it still counts, and it merges",
+         %{proj: proj, patch: patch, author: delegate, reviewer: reviewer} do
+      delegate!(delegate, patch)
+      say(delegate, "bors r+")
+      settle(proj)
+      assert %{reviewer: "pr_author"} = queued_link(patch)
+
+      say(reviewer, "bors d-")
+      settle(proj)
+      assert [] == delegations()
+      assert commented?("an approval already given under a removed delegation still counts")
+
+      assert %{reviewer: "pr_author"} = queued_link(patch)
+      assert build(proj, :ok) == "ini" <> @h1
+      assert branch("master") == "ini" <> @h1
+    end
+
+    test "for its bundle, then `bors d-`: it stays, and the reply says it still counts",
+         %{proj: proj, patch: patch, author: delegate, reviewer: reviewer} do
+      delegate!(delegate, patch)
+      {patch, second} = bundle!(proj, patch, delegate)
+      hold_for_bundle(proj, patch, delegate)
+      say(reviewer, "bors r+", 2)
+      settle(proj)
+      assert %{reviewer: "pr_author"} = queued_link(patch)
+
+      say(reviewer, "bors d-")
+      settle(proj)
+      assert [] == delegations()
+      assert commented?("an approval already given under a removed delegation still counts")
+
+      assert %{reviewer: "pr_author"} = queued_link(patch)
+      assert %{reviewer: "reviewer"} = queued_link(second)
+    end
+
+    test "then the delegation expires and the sweep runs: it stays, and the notice says it still counts",
+         %{proj: proj, patch: patch, author: delegate} do
+      delegate!(delegate, patch)
+      say(delegate, "bors r+")
+      settle(proj)
+
+      expire_delegations()
+      Delegation.sweep()
+      assert [] == delegations()
+      assert commented?("the approval @pr_author already gave still counts")
+
+      assert %{reviewer: "pr_author"} = queued_link(patch)
+    end
+  end
+
+  test "the new replies cannot be parsed as commands" do
+    assert [] == Command.parse(Message.generate_message({:approval_giver_gone, "pr_author"}))
+    assert [] == Command.parse(Message.generate_message({:held_approval_dropped, "pr_author"}))
   end
 end

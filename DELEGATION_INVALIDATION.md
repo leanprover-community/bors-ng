@@ -220,52 +220,95 @@ bookkeeping of one that stands. Its giver must pass the reviewer check on the
 pull request when the retry is handled, and a giver who passes it by a
 delegation meets the merge-time gate again (`verify_for_replay/2`), with its
 revocation and its fail-closed refusal. So a retry does not queue the
-approval of a delegate whose delegation was removed with `bors delegate-`,
-has expired, or went with a draft or a close, nor that of a reviewer who has
-left the project: it says who gave the approval and asks for a new `r+`.
+approval of a delegate whose delegation was removed with `bors delegate-`
+or has expired, nor that of a reviewer who has left the project: it says
+who gave the approval and asks for a new `r+`. After a close that is not a
+merge, or a draft, it finds nothing to repeat, whoever gave the approval:
+they end it as `bors r-` does (see
+[On close, convert-to-draft or a change of base](#on-close-convert-to-draft-or-a-change-of-base-full-wipe)).
 
-### After approval — standing approvals are not re-checked
+### After approval — an approval needs its giver's standing to enter a batch
 
-The merge-time gate runs when the `r+` is issued. What that `r+` produces is a
-**standing approval**: for an unbundled patch, membership in a waiting or
-running batch; for a bundled patch, an approval held on the patch row
-(`Bundles.hold_approval/2`) until the rest of the bundle is approved. If the
-delegation that authorized it later expires or is removed with
-`bors delegate-`, the standing approval still counts — the batch stays queued,
-the held approval still lets the bundle queue once its last member is
-approved, and nothing re-validates delegation state at that point.
+The merge-time gate runs when the `r+` is issued. The approval it lets
+through goes into a batch at once, or waits to enter one: held on the patch
+row for its bundle (`bundle_reviewer`, `Bundles.hold_approval/3`) until the
+rest of the bundle is approved, which can take days, or waiting to be queued
+(the batcher's prerun poll, while a PR status is pending or a read has
+failed). The rule:
 
-This is deliberate:
+- **An approval in no batch needs its giver's standing to enter one.**
+  Where a held or waiting approval enters a batch, its giver must pass the
+  reviewer check on the pull request (`Permission.permission?(:reviewer, …)`,
+  as `bors retry` checks it); if not, the approval is discarded, and bors
+  says on the pull request who gave it and that a reviewer can approve with
+  `bors r+`. `bors delegate-` (both forms) and the sweep that deletes an
+  expired delegation act on a held approval up front: one that the
+  delegation's holder gave is discarded if the holder may no longer approve
+  the pull request, and the reply or the notice says so. One that waits to be
+  queued cannot be told from the database, so they claim nothing about it:
+  the wait ends it when the statuses come. The check where it enters a batch
+  is the fallback for the time between an expiry and the sweep, for a
+  reviewer who left the project, and for any path that ends a delegation
+  with nothing said of the approval.
+- **Once in a batch (waiting or running), it stands** until it merges, a
+  push cancels it, or someone says `bors r-`. If the delegation that
+  authorized it then expires or is removed with `bors delegate-`, it still
+  counts: the batch stays queued, and nothing re-validates delegation state.
 
-- The approval was verified fail-closed at the moment it was given. Queueing
-  or holding it is bookkeeping, not a new grant of trust.
-- The *security-motivated* invalidation path cannot race a standing approval:
-  path-based revocation only triggers on a push, and a push already cancels
-  the in-flight batch (the `synchronize` handler) or drops the held bundle
-  approval (the batcher's cancel path), so re-approval after the push goes
-  back through the fail-closed gate. An approval still waiting to be queued
-  (the batcher's prerun poll, while a PR status is pending or a read has
-  failed) is in no batch for the push to cancel: the poll compares the head
-  with the one the wait began at, and a push ends the wait. `bors retry` does
+The giver is recorded with the approval: `Batcher.reviewed/6` carries the
+user who gave it, as does the wait, and a held approval keeps it in
+`bundle_approver_id`. It is not read from the name the approval is given
+under, which `bors r=` sets to other names, so a delegate's `bors r=someone`
+is the delegate's approval. A held approval from before bors recorded givers
+is matched by that name as a login; one whose name is no user's login is not
+checked.
+
+The head and the base are bound already (see
+[An approval is for a head and a base](#an-approval-is-for-a-head-and-a-base)),
+so the path gate does not run again where an approval enters a batch. What
+is checked is the giver's standing: a delegation that still exists and has
+not expired, or a reviewer's place on the project. A narrowing of the base's
+`restrict_to_paths` after the approval therefore does not stop a held or
+waiting approval, where a `bors retry`, which reruns the gate, is stopped.
+
+Why the line is at the batch:
+
+- The approval was verified fail-closed at the moment it was given. A batch
+  is the queue: an approval in it has been acted on, and any reviewer can
+  retract it with `bors r-`.
+- An approval in no batch has not been acted on yet, and may wait for days.
+  Queueing it is a decision made then, so it is made with its giver's
+  standing as it is then, as a retry's is.
+- The *security-motivated* invalidation path cannot race an approval in
+  either place: path-based revocation only triggers on a push, and a push
+  already cancels the in-flight batch (the `synchronize` handler), drops the
+  held bundle approval (the batcher's cancel path), or ends the wait (the
+  poll compares the head with the one the wait began at), so re-approval
+  after the push goes back through the fail-closed gate. `bors retry` does
   not replay an approval at a head pushed since it was given (see above).
   The same holds for the base, which the pull request's author can change
   with no push (see
   [below](#an-approval-is-for-a-head-and-a-base)).
-- Any reviewer can retract a standing approval at any time with `bors r-`.
-- The residual cases — manual `delegate-`, timed expiry — are administrative:
-  the delegate was entitled when they approved.
 
-The user-facing messages acknowledge this rather than contradict it. When a
-delegation expires or is removed while its holder's approval stands, the
-expiry notice and the `delegate-` acknowledgment add that the approval still
-counts and how to retract it; the pre-expiry warnings tell an
-already-approved delegate that only *future* approvals need the delegation
-(their approval can still be dropped by a push, `bors r-`, or a failed build,
-after which re-approving requires a fresh delegation: `bors retry` does not
-repeat the old one, see above). The rule, in one line:
-**expiry or revocation never voids a standing approval; it only blocks future
-approvals.** The standing-approval check backing these messages is
-`BorsNG.Database.Context.Delegation.standing_approval?/2`.
+The user-facing messages say which case the delegate's approval is in. When
+a delegation expires or is removed with `bors delegate-`, the expiry notice
+or the acknowledgment says that an approval held for the bundle was
+discarded and that a reviewer can approve with `bors r+`, or that one in a
+batch still counts and how to retract it. An approval waiting to be queued
+is ended at the wait's next poll, with a comment saying who gave it and that
+they may not approve the pull request now. The pre-expiry warnings tell a
+delegate whose approval is held for the bundle that it will be discarded at
+expiry unless the bundle has entered the queue by then, and one whose
+approval is in a batch that it is not affected (it can still be dropped by a
+push, `bors r-`, or a failed build, after which re-approving requires a
+fresh delegation: `bors retry` does not repeat the old one, see above). The
+rule, in one line:
+**an approval needs its giver's standing until it enters a batch; expiry or
+revocation never voids one in a batch, and blocks future approvals.** The
+checks backing these messages are
+`BorsNG.Database.Context.Delegation.approval_after_undelegation/2` and
+`standing_approval?/2`; the batcher's are `activate_given/4` and
+`drop_held_without_standing/2`.
 
 ### On close, convert-to-draft or a change of base (full wipe)
 
@@ -280,6 +323,14 @@ its delegations simply expire and are swept normally. These wipes live in the
 `do_webhook_pr` handler; see `LIFECYCLE_LABELS.md` (the `delegated`
 reconcile-points table) for the full lifecycle.
 
+They end the PR's approval too, whoever gave it, as `bors r-` does: they
+cancel its batch and drop an approval held for its bundle, and they log an
+entry (`Logging.log_approval_ended/2`) that both readers of the log stop at.
+So after a reopen, or "ready for review", at the same head and base,
+`bors retry` finds nothing to repeat (not even a try, as after `bors r-`),
+and a wait to queue the approval ends at its next poll. The approval needs a
+new `bors r+`. A merge, which also arrives as a close, logs nothing.
+
 A change of base moves the pull request onto another branch's `[delegation]`
 options (see [bors.toml provenance](#borstoml-provenance)). The wipe is in
 `Syncer.sync_patch/2`, where every base that comes from GitHub is stored, and
@@ -287,8 +338,8 @@ in one transaction with the new base: a command that reads the new base finds
 no delegation, and one that read the old base is checked against the old
 base's lists. It therefore does not depend on the `edited` webhook arriving;
 the webhook path (`sync_pr/3` in `webhook_controller.ex`) adds the comment
-and reconciles the label. As a revocation it voids no standing approval; what
-the change of base itself does to an approval is the next section.
+and reconciles the label. As a revocation it voids no approval in a batch;
+what the change of base itself does to an approval is the next section.
 
 A base that bors changed itself is not a person's choice and ends nothing:
 bors retargets the members of a bundle when it queues them, and records the
@@ -315,7 +366,7 @@ else:
 
 | Where the approval is | A push | A change of base by a person |
 |---|---|---|
-| On its way to the batcher (`Batcher.reviewed/5` carries both) | Not queued | Not queued |
+| On its way to the batcher (`Batcher.reviewed/6` carries both) | Not queued | Not queued |
 | Waiting to be queued (the prerun poll, `prerun_wait/3`) | Ends the wait | Ends the wait |
 | Held for the rest of its bundle (`bundle_reviewer` on the row) | Dropped, by the push's cancel | Dropped, in the write that stores the new base (`Syncer.sync_patch/2`) |
 | In a waiting or running batch | Cancelled | Stays: the batch merges into the branch it was made for, which is the approved one |

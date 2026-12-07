@@ -25,17 +25,24 @@ defmodule BorsNG.Database.Context.Delegation do
   ignores delegations whose `expires_at` has passed. The deletes here are
   therefore housekeeping plus notification, not access control.
 
-  Expiry also never withdraws a *standing approval* — an `r+` already queued in
-  a batch or held for a bundle (see `standing_approval?/2` and
-  DELEGATION_INVALIDATION.md, "standing approvals"). When the expiring
-  delegate holds one, the warning and expired notices say so rather than
-  implying the approval is void.
+  An approval needs its giver's standing to enter a batch. Once in one
+  (waiting or running), it stands until it merges, a push cancels it, or
+  someone says `bors r-`: neither expiry nor `bors delegate-` withdraws it,
+  and the warning and expired notices say so (`standing_approval?/2`). An
+  approval that the expiring delegate gave and that is in no batch yet, held
+  for the pull request's bundle, is discarded when the sweep deletes the
+  delegation, and the expired notice says so; the warning before expiry says
+  that it will be. Between the expiry and the sweep, the batcher discards it
+  itself if the bundle queues, as it ends an approval that waits to be
+  queued. See DELEGATION_INVALIDATION.md, "After approval".
   """
 
   use BorsNG.Database.Context
 
   alias BorsNG.Command
+  alias BorsNG.Database.Context.Permission
   alias BorsNG.GitHub
+  alias BorsNG.Worker.Batcher.Bundles
   alias BorsNG.Worker.Batcher.GetBorsToml
   alias BorsNG.Worker.Labeler
 
@@ -140,15 +147,29 @@ defmodule BorsNG.Database.Context.Delegation do
   end
 
   @doc """
-  Whether `login`'s approval on this patch currently stands: queued in an
-  incomplete batch (unbundled), or held on the patch for its bundle. Neither
-  delegation expiry nor `bors delegate-` withdraws such an approval — the
-  merge-time delegation gate already ran, fail-closed, when the `r+` was
-  issued (see DELEGATION_INVALIDATION.md, "standing approvals"). Callers use
-  this to acknowledge the standing approval in comments, not to alter it.
+  Whether `user`'s approval on this patch stands now: in a waiting or
+  running batch (unbundled or bundled), or held for its bundle. Neither
+  delegation expiry nor `bors delegate-` withdraws one in a batch: the
+  merge-time delegation gate ran, fail-closed, when the `r+` was issued.
+  One held for its bundle is in no batch yet, and needs its giver's standing
+  to enter one: `approval_after_undelegation/2` discards it when its giver's
+  delegation ends, so after that, one still held is one whose giver may
+  still approve. Callers use this to acknowledge the standing approval in
+  comments, not to alter it. See DELEGATION_INVALIDATION.md, "After
+  approval".
+
+  A batch records the name an approval was given under, which `bors r=`
+  sets to other names; this matches it against `user`'s login.
   """
-  def standing_approval?(patch_id, login) do
-    Repo.exists?(from(p in Patch, where: p.id == ^patch_id and p.bundle_reviewer == ^login)) or
+  def standing_approval?(patch_id, %User{id: id, login: login}) do
+    Repo.exists?(
+      from(p in Patch,
+        where: p.id == ^patch_id and not is_nil(p.bundle_reviewer),
+        where:
+          p.bundle_approver_id == ^id or
+            (is_nil(p.bundle_approver_id) and p.bundle_reviewer == ^login)
+      )
+    ) or
       Repo.exists?(
         from(l in LinkPatchBatch,
           join: b in Batch,
@@ -160,17 +181,58 @@ defmodule BorsNG.Database.Context.Delegation do
   end
 
   @doc """
-  Whether any of the patch's current delegates holds the standing approval.
-  Call *before* deleting the delegations — it enumerates them.
+  The users the patch is delegated to. Read before deleting the
+  delegations, for `approval_after_undelegation/2`.
   """
-  def standing_approval_by_delegate?(patch_id) do
-    from(d in UserPatchDelegation,
-      join: u in assoc(d, :user),
-      where: d.patch_id == ^patch_id,
-      select: u.login
+  def delegates(patch_id) do
+    Repo.all(
+      from(d in UserPatchDelegation,
+        join: u in assoc(d, :user),
+        where: d.patch_id == ^patch_id,
+        select: u
+      )
     )
-    |> Repo.all()
-    |> Enum.any?(&standing_approval?(patch_id, &1))
+  end
+
+  @doc """
+  What is left of an approval that one of `users` gave on the patch, once
+  their delegations are deleted. Call it after the delete.
+
+  An approval held for the patch's bundle and in no batch yet needs its
+  giver's standing to enter one, so if one of `users` gave it and may no
+  longer approve the pull request, it is discarded here: `{:discarded,
+  login}`, with the giver's login. Otherwise `:stands` if one of `users` has
+  an approval that stands (`standing_approval?/2`), or nil.
+
+  An approval that bors waits to queue (the prerun poll) cannot be told
+  from the database: the batcher checks its giver when the statuses come.
+  """
+  def approval_after_undelegation(%Patch{id: patch_id}, users) do
+    patch = Repo.get!(Patch, patch_id)
+    giver = Bundles.held_approver(patch)
+
+    cond do
+      giver != nil and Enum.any?(users, &(&1.id == giver.id)) and
+        Bundles.held_outside_batch?(patch) and
+          not Permission.permission?(:reviewer, giver, patch) ->
+        Bundles.drop_held_approval(patch.id)
+        {:discarded, giver.login}
+
+      Enum.any?(users, &standing_approval?(patch.id, &1)) ->
+        :stands
+
+      true ->
+        nil
+    end
+  end
+
+  # Whether the approval the patch holds for its bundle, in no batch yet, was
+  # given by `user` under the delegation alone: the one its expiry discards.
+  defp held_until_expiry?(patch, user) do
+    giver = Bundles.held_approver(patch)
+
+    giver != nil and giver.id == user.id and Bundles.held_outside_batch?(patch) and
+      not Permission.permission?(:project_reviewer, user, patch)
   end
 
   defp expire_delegations do
@@ -307,13 +369,21 @@ defmodule BorsNG.Database.Context.Delegation do
     end
   end
 
+  # The delegation is deleted: an approval its holder gave that is held for
+  # the bundle, in no batch yet, goes with it.
   defp post_expired_comment(d) do
     note =
-      if standing_approval?(d.patch_id, d.user.login) do
-        " Note: the approval @#{d.user.login} already gave still counts — expiry does not " <>
-          "withdraw a standing approval. A reviewer can retract it with `bors r-`."
-      else
-        ""
+      case approval_after_undelegation(d.patch, [d.user]) do
+        {:discarded, login} ->
+          " I discarded the approval @#{login} gave, which this PR held for its bundle. " <>
+            "A reviewer can approve it with `bors r+`."
+
+        :stands ->
+          " Note: the approval @#{d.user.login} already gave still counts — expiry does not " <>
+            "withdraw a standing approval. A reviewer can retract it with `bors r-`."
+
+        nil ->
+          ""
       end
 
     msg =
@@ -330,16 +400,22 @@ defmodule BorsNG.Database.Context.Delegation do
     secs_remaining = NaiveDateTime.diff(d.expires_at, now)
     duration_str = Command.format_duration(secs_remaining)
 
-    # The delegate may have approved already; expiry only threatens *future*
-    # approvals, so say which situation they are in rather than implying the
-    # standing approval is at risk.
+    # The delegate may have approved already. Expiry discards an approval
+    # held for the bundle and in no batch yet, and leaves one in a batch: say
+    # which situation they are in.
     note =
-      if standing_approval?(d.patch_id, d.user.login) do
-        " Your existing approval is not affected — but if it is dropped (a new push, " <>
-          "`bors r-`, or a failed build), approving again after the delegation expires " <>
-          "will need a fresh delegation."
-      else
-        ""
+      cond do
+        held_until_expiry?(d.patch, d.user) ->
+          " The approval you gave, which this PR holds for its bundle, will be discarded " <>
+            "when the delegation expires, unless the bundle has entered the queue by then."
+
+        standing_approval?(d.patch_id, d.user) ->
+          " Your existing approval is not affected — but if it is dropped (a new push, " <>
+            "`bors r-`, or a failed build), approving again after the delegation expires " <>
+            "will need a fresh delegation."
+
+        true ->
+          ""
       end
 
     msg =

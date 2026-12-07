@@ -63,9 +63,15 @@ defmodule BorsNG.Worker.Batcher do
   were not approved, as a push cancels a patch already queued. So does a
   change of base by a person: what the pull request changes depends on its
   base, and nobody approved what it changes in another.
+
+  `approver_id` is the user who gave the approval: `reviewer` is the name the
+  batch records, which `bors r=` sets to other names. The approval enters a
+  batch only if its giver may still approve the pull request when it does,
+  whether that is at once, after a wait for the pull request's statuses, or
+  when the rest of its bundle is approved.
   """
-  def reviewed(pid, patch_id, reviewer, commit, base) when is_integer(patch_id) do
-    GenServer.cast(pid, {:reviewed, patch_id, reviewer, commit, base})
+  def reviewed(pid, patch_id, reviewer, commit, base, approver_id) when is_integer(patch_id) do
+    GenServer.cast(pid, {:reviewed, patch_id, reviewer, commit, base, approver_id})
   end
 
   # Casts, not calls: no caller uses a reply, and a call would block the
@@ -204,7 +210,13 @@ defmodule BorsNG.Worker.Batcher do
     do_handle_cast({:reviewed, patch_id, reviewer, commit, nil}, project_id)
   end
 
-  def do_handle_cast({:reviewed, patch_id, reviewer, commit, base}, _project_id) do
+  # A cast from before `reviewed/6` (in flight across a deploy) names no
+  # giver, who is looked up by `reviewer` as a login (`approval_giver/1`).
+  def do_handle_cast({:reviewed, patch_id, reviewer, commit, base}, project_id) do
+    do_handle_cast({:reviewed, patch_id, reviewer, commit, base, nil}, project_id)
+  end
+
+  def do_handle_cast({:reviewed, patch_id, reviewer, commit, base, approver_id}, _project_id) do
     case Repo.get(Patch.all(:awaiting_review), patch_id) do
       nil ->
         # Patch exists (otherwise, no ID), but is not awaiting review
@@ -244,12 +256,14 @@ defmodule BorsNG.Worker.Batcher do
         project = Repo.get!(Project, patch.project_id)
         repo_conn = get_repo_conn(project)
 
+        approval = {reviewer, approver_id}
+
         case patch_preflight(repo_conn, patch) do
           {:ok, max_batch_size} ->
-            activate(reviewer, patch, max_batch_size)
+            activate_given(repo_conn, approval, patch, max_batch_size)
 
           {:waiting, toml} ->
-            handle_waiting_preflight(repo_conn, reviewer, patch, 0, toml)
+            handle_waiting_preflight(repo_conn, approval, patch, 0, toml)
 
           {:error, message} ->
             send_message(repo_conn, [patch], {:preflight, message})
@@ -439,7 +453,7 @@ defmodule BorsNG.Worker.Batcher do
 
   def handle_info({:prerun_poll, try_num, args}, proj_id) do
     check_self(proj_id)
-    {reviewer, patch} = args
+    {approval, patch} = args
 
     Logger.info("Continue Poll Patch #{patch.id} prerun")
 
@@ -458,9 +472,9 @@ defmodule BorsNG.Worker.Batcher do
       # approval of the head it began at, into the base it had then
       # (`prerun_wait/3`).
       current ->
-        case prerun_wait(reviewer, patch, current) do
+        case prerun_wait(approval, patch, current) do
           :go_on ->
-            continue_prerun(repo_conn, reviewer, current, try_num)
+            continue_prerun(repo_conn, approval, current, try_num)
 
           {:ended, :pushed} ->
             Logger.info("Patch #{patch.id} was pushed to during its prerun wait")
@@ -538,19 +552,87 @@ defmodule BorsNG.Worker.Batcher do
     send_status(repo_conn, batch.id, [patch], :waiting)
   end
 
+  # An approval on its way to a batch is `{reviewer, approver_id}`: the name
+  # the batch records, and the id of the user who gave it, nil if bors was
+  # not told (`approval_giver/1`). A wait for the statuses of a bundled
+  # patch's member carries `:held_approval` instead, and reads the approval
+  # from the member's row when it fires.
+  #
+  # An approval in no batch needs its giver's standing to enter one: given
+  # now, after a wait (whose giver may have lost it since), or held for its
+  # bundle (`drop_held_without_standing/2`). Once in a batch, it stands until
+  # it merges, a push cancels it, or someone says `bors r-`.
+  defp activate_given(repo_conn, approval, patch, max_batch_size) do
+    {reviewer, giver} = approval_giver(approval)
+
+    if may_approve?(giver, patch) do
+      activate(reviewer, giver && giver.id, patch, max_batch_size)
+    else
+      Logger.info("Patch #{patch.id}: #{giver.login} may no longer approve it; not queued")
+      send_message(repo_conn, [patch], {:approval_giver_gone, giver.login})
+    end
+  end
+
+  # The name an approval is queued under, and the user who gave it: the one
+  # bors was told, or for an approval that names none, the user whose login
+  # is the name. Nil if there is none (a name given with `bors r=`).
+  defp approval_giver({reviewer, approver_id}) when is_integer(approver_id) do
+    case Repo.get(BorsNG.Database.User, approver_id) do
+      nil -> approval_giver({reviewer, nil})
+      giver -> {reviewer, giver}
+    end
+  end
+
+  defp approval_giver({reviewer, nil}),
+    do: {reviewer, Repo.get_by(BorsNG.Database.User, login: reviewer)}
+
+  # A wait set before bors told the batcher who gave an approval.
+  defp approval_giver(reviewer) when is_binary(reviewer), do: approval_giver({reviewer, nil})
+
+  # Whether `giver` may approve the pull request now. An approval whose
+  # giver bors cannot tell is not checked.
+  defp may_approve?(nil, _patch), do: true
+
+  defp may_approve?(giver, patch),
+    do: BorsNG.Database.Context.Permission.permission?(:reviewer, giver, patch)
+
   # A reviewed patch that passed its own preflight enters the queue here. An
   # unbundled patch is queued directly (run/3, the upstream path); a bundled
   # one holds its approval on the patch row until every member of the bundle
-  # is approved, then all members enter the same batch together (run_bundle/3).
-  defp activate(reviewer, patch, max_batch_size) do
+  # is approved, then all members enter the same batch together (run_bundle/4).
+  defp activate(reviewer, approver_id, patch, max_batch_size) do
     case patch.bundle_id do
       nil ->
         run(reviewer, patch, max_batch_size)
 
       bundle_id ->
-        patch = Bundles.hold_approval(patch, reviewer)
+        patch = Bundles.hold_approval(patch, reviewer, approver_id)
         activate_bundle(patch, bundle_id, max_batch_size)
     end
+  end
+
+  # A held approval is in no batch yet, so it enters the bundle's batch only
+  # if its giver may still approve the pull request. One whose giver may not
+  # (a delegation that expired before the sweep, or that ended with nothing
+  # said of the approval, or a reviewer who left the project) is discarded,
+  # and bors says so on its pull request. Returns the members as they are
+  # after.
+  defp drop_held_without_standing(members, repo_conn) do
+    Enum.map(members, fn member ->
+      giver = Bundles.held_approver(member)
+
+      if is_nil(member.bundle_reviewer) or may_approve?(giver, member) do
+        member
+      else
+        Logger.info(
+          "Patch #{member.id}: #{giver.login} may no longer approve it; held approval dropped"
+        )
+
+        Bundles.drop_held_approval(member.id)
+        send_message(repo_conn, [member], {:held_approval_dropped, giver.login})
+        %{member | bundle_reviewer: nil, bundle_approver_id: nil}
+      end
+    end)
   end
 
   # Bundle activation makes O(members) GitHub calls inside the batcher
@@ -567,7 +649,11 @@ defmodule BorsNG.Worker.Batcher do
     project = Repo.get!(Project, patch.project_id)
     repo_conn = get_repo_conn(project)
 
-    members = Bundles.members(bundle_id)
+    members =
+      bundle_id
+      |> Bundles.members()
+      |> drop_held_without_standing(repo_conn)
+
     pending = Bundles.unapproved(members)
 
     cond do
@@ -626,7 +712,7 @@ defmodule BorsNG.Worker.Batcher do
 
     case bundle_preflight(repo_conn, others) do
       :ok ->
-        run_bundle(project, members, max_batch_size)
+        run_bundle(project, patch, members, max_batch_size)
 
       {:waiting, failed, toml} ->
         # That member's statuses are still pending. Its prerun poll re-enters
@@ -750,12 +836,30 @@ defmodule BorsNG.Worker.Batcher do
     end
   end
 
+  # Queues the bundle, once its members are read again. Activation has
+  # called GitHub since it read them, and `bors delegate-` or the expiry
+  # sweep may have discarded an approval meanwhile, outside this process,
+  # saying so. It does not enter the batch, and the bundle waits for it, as
+  # activation would have.
+  defp run_bundle(project, patch, members, max_batch_size) do
+    repo_conn = get_repo_conn(project)
+
+    members =
+      members
+      |> Enum.map(&Repo.get!(Patch, &1.id))
+      |> drop_held_without_standing(repo_conn)
+
+    case Bundles.unapproved(members) do
+      [] -> queue_bundle(project, repo_conn, members, max_batch_size)
+      pending -> announce_bundle_waiting(repo_conn, patch, pending)
+    end
+  end
+
   # Bundle equivalent of run/3: the same queueing sequence, N patches at once.
   # Each member's reviewer comes from its held approval. Kept separate so the
   # single-patch path stays untouched. Changes to the sequence in either
   # function must be mirrored in the other.
-  defp run_bundle(project, members, max_batch_size) do
-    repo_conn = get_repo_conn(project)
+  defp queue_bundle(project, repo_conn, members, max_batch_size) do
     members = Bundles.stack_order(members)
     into_branch = hd(members).into_branch
 
@@ -930,7 +1034,7 @@ defmodule BorsNG.Worker.Batcher do
 
     # Approved, off the queue, and needing a human: the same standing as a
     # draft ejected at merge time, so drop what it held and flag it. A draft
-    # cannot hold a bundle approval either (`Bundles.hold_approval/2`).
+    # cannot hold a bundle approval either (`Bundles.hold_approval/3`).
     dropped_by_draft = drafted_patches ++ Enum.map(pulled_by_draft, & &1.patch)
     Bundles.drop_held_approvals(dropped_by_draft)
     Labeler.mark_awaiting_requeue(repo_conn, batch.into_branch, dropped_by_draft)
@@ -2163,26 +2267,32 @@ defmodule BorsNG.Worker.Batcher do
     end
   end
 
-  defp continue_prerun(repo_conn, reviewer, patch, try_num) do
+  defp continue_prerun(repo_conn, approval, patch, try_num) do
     case patch_preflight(repo_conn, patch) do
-      {:ok, max_batch_size} ->
-        case resolve_prerun_reviewer(reviewer, patch) do
+      # A poll armed for a member with a held approval reads the approval
+      # back from the row when it fires. An r- during the wait ends the loop.
+      # The bundle's activation checks its giver.
+      {:ok, max_batch_size} when approval == :held_approval ->
+        case patch.bundle_reviewer do
           nil ->
             Logger.info("Patch #{patch.id} no longer holds an approval, exiting prerun poll")
 
-          resolved ->
-            activate(resolved, patch, max_batch_size)
+          reviewer ->
+            activate(reviewer, patch.bundle_approver_id, patch, max_batch_size)
         end
 
+      {:ok, max_batch_size} ->
+        activate_given(repo_conn, approval, patch, max_batch_size)
+
       {:waiting, toml} ->
-        handle_waiting_preflight(repo_conn, reviewer, patch, try_num, toml)
+        handle_waiting_preflight(repo_conn, approval, patch, try_num, toml)
 
       {:error, message} ->
         send_message(repo_conn, [patch], {:preflight, message})
     end
   end
 
-  # Whether the wait for `reviewer`'s approval of `armed`, the patch as it was
+  # Whether the wait for an approval of `armed`, the patch as it was
   # when the wait began, goes on now that the row is `current`. The patch is
   # in no batch, so the cancel that a push or a `bors r-` casts finds nothing
   # to cancel, and the poll checks for itself:
@@ -2199,15 +2309,18 @@ defmodule BorsNG.Worker.Batcher do
   #   base ends it in favour of that approval's own wait, and says nothing.
   #   A base that bors moved for the patch's bundle ends nothing.
   #
-  # A held bundle approval is read from the row (`resolve_prerun_reviewer/2`),
-  # which a push, an r- or a person's change of base clears.
-  defp prerun_wait(reviewer, armed, current) do
+  # A held bundle approval is read from the row (`continue_prerun/4`), which
+  # a push, an r- or a person's change of base clears.
+  #
+  # A giver who may no longer approve the pull request ends the wait too,
+  # when the statuses have come (`activate_given/4`).
+  defp prerun_wait(approval, armed, current) do
     armed_commit = armed.commit
     armed_base = armed.into_branch
     head = current.commit
 
     last_approval =
-      if is_binary(reviewer), do: Logging.last_approval(current), else: nil
+      if approval != :held_approval, do: Logging.last_approval(current), else: nil
 
     case last_approval do
       :withdrawn ->
@@ -2230,12 +2343,7 @@ defmodule BorsNG.Worker.Batcher do
     end
   end
 
-  # A poll armed for a member with a held approval reads the approval back
-  # from the row when it fires. An r- during the wait ends the loop.
-  defp resolve_prerun_reviewer(:held_approval, patch), do: patch.bundle_reviewer
-  defp resolve_prerun_reviewer(reviewer, _patch), do: reviewer
-
-  defp handle_waiting_preflight(repo_conn, reviewer, patch, try_num, toml) do
+  defp handle_waiting_preflight(repo_conn, approval, patch, try_num, toml) do
     prerun_timeout_sec =
       case toml do
         nil -> 30 * 60
@@ -2263,7 +2371,7 @@ defmodule BorsNG.Worker.Batcher do
 
         Process.send_after(
           self(),
-          {:prerun_poll, try_num + 1, {reviewer, patch}},
+          {:prerun_poll, try_num + 1, {approval, patch}},
           @prerun_poll_period
         )
     end

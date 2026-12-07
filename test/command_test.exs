@@ -1273,7 +1273,9 @@ defmodule BorsNG.CommandTest do
     |> get_in([{{:installation, 91}, 14}, :comments, pr_xref])
   end
 
-  test "delegate- notes a held approval by a removed delegate", %{proj: proj} do
+  # A held approval is in no batch yet, and needs its giver's standing to
+  # enter one. One held before bors recorded its giver is matched by login.
+  test "delegate- discards a held approval by a removed delegate, and says so", %{proj: proj} do
     user = undelegate_note_setup(proj)
 
     c = %Command{
@@ -1287,11 +1289,20 @@ defmodule BorsNG.CommandTest do
 
     assert [] == Repo.all(BorsNG.Database.UserPatchDelegation)
     assert Enum.any?(mock_comments(1), &String.contains?(&1, "All delegations have been removed"))
-    assert Enum.any?(mock_comments(1), &String.contains?(&1, "still counts"))
-    assert Enum.any?(mock_comments(1), &String.contains?(&1, "bors r-"))
+
+    assert Enum.any?(
+             mock_comments(1),
+             &String.contains?(&1, "I discarded the approval pr_author gave")
+           )
+
+    assert Enum.any?(mock_comments(1), &String.contains?(&1, "bors r+"))
+    refute Enum.any?(mock_comments(1), &String.contains?(&1, "still counts"))
+
+    assert nil ==
+             Repo.get_by!(BorsNG.Database.Patch, pr_xref: 1, project_id: proj.id).bundle_reviewer
   end
 
-  test "delegate-= notes the removed delegate's held approval", %{proj: proj} do
+  test "delegate-= discards the removed delegate's held approval, and says so", %{proj: proj} do
     user = undelegate_note_setup(proj)
 
     c = %Command{
@@ -1305,7 +1316,13 @@ defmodule BorsNG.CommandTest do
 
     assert [] == Repo.all(BorsNG.Database.UserPatchDelegation)
     assert Enum.any?(mock_comments(1), &String.contains?(&1, "no longer delegated to pr_author"))
-    assert Enum.any?(mock_comments(1), &String.contains?(&1, "still counts"))
+
+    assert Enum.any?(
+             mock_comments(1),
+             &String.contains?(&1, "I discarded the approval pr_author gave")
+           )
+
+    refute Enum.any?(mock_comments(1), &String.contains?(&1, "still counts"))
   end
 
   test "delegate- has no held-approval note when nothing is held", %{proj: proj} do
