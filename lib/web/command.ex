@@ -854,12 +854,12 @@ defmodule BorsNG.Command do
           # gate denies, it has already revoked + commented (or explained an
           # unverifiable check), so don't also post the generic denial.
           #
-          # For a bundled patch this is the only delegation check the
-          # approval ever gets: "merge time" is hold time. The r+ this gate
-          # blesses may be held on the patch (`Bundles.hold_approval/2`)
-          # until the rest of the bundle is approved, and is not re-checked
-          # when the bundle later queues. See DELEGATION_INVALIDATION.md,
-          # "standing approvals".
+          # For a bundled patch this is the only run of the gate the approval
+          # gets: "merge time" is hold time. The r+ this gate blesses may be
+          # held on the patch (`Bundles.hold_approval/3`) until the rest of
+          # the bundle is approved. When the bundle queues, its giver must
+          # still have a delegation (or be a reviewer), but the paths are not
+          # compared again. See DELEGATION_INVALIDATION.md, "After approval".
           merge_gate?(cmd_list) and merge_denied?(c, required_permission) ->
             :ok
 
@@ -1179,10 +1179,19 @@ defmodule BorsNG.Command do
 
   # The head and the base this command saw, which a delegate's gate checked
   # and the log records: a push or a change of base since then leaves the
-  # patch unqueued rather than queue what nobody approved.
+  # patch unqueued rather than queue what nobody approved. And who gave the
+  # approval, whose standing it needs until it enters a batch.
   def run(c, {:activate_by, username}) do
     batcher = Batcher.Registry.get(c.project.id)
-    Batcher.reviewed(batcher, c.patch.id, username, c.patch.commit, c.patch.into_branch)
+
+    Batcher.reviewed(
+      batcher,
+      c.patch.id,
+      username,
+      c.patch.commit,
+      c.patch.into_branch,
+      c.commenter.id
+    )
   end
 
   def run(c, {:set_is_single, is_single}) do
@@ -1316,16 +1325,28 @@ defmodule BorsNG.Command do
     delegate_to(c, delegatee, duration)
   end
 
+  # An approval that a removed delegate gave, and that is in no batch yet
+  # (held for the pull request's bundle), is discarded with the delegation
+  # (`Delegation.approval_after_undelegation/2`). One in a waiting or running
+  # batch stands. One that bors waits to queue cannot be told from the
+  # database: the wait ends it when the statuses come.
   def run(c, :undelegate) do
-    # Checked before the delete: it enumerates the delegations being removed.
-    held_note =
-      if Delegation.standing_approval_by_delegate?(c.patch.id) do
-        ~s{ Note: an approval already given under a removed delegation still counts. A reviewer can retract it with `bors r-`.}
-      else
-        ""
-      end
+    # Read before the delete, which removes what says who they are.
+    delegates = Delegation.delegates(c.patch.id)
 
     Permission.undelegate_patch(c.patch.id)
+
+    held_note =
+      case Delegation.approval_after_undelegation(c.patch, delegates) do
+        {:discarded, login} ->
+          ~s{ I discarded the approval #{login} gave under a removed delegation, which this PR held for its bundle. A reviewer can approve it with `bors r+`.}
+
+        :stands ->
+          ~s{ Note: an approval already given under a removed delegation still counts. A reviewer can retract it with `bors r-`.}
+
+        nil ->
+          ""
+      end
 
     Labeler.reconcile_delegated(c.patch)
 
@@ -1343,14 +1364,19 @@ defmodule BorsNG.Command do
   def run(c, {:undelegate_to, login}) do
     undelegatee = get_or_insert_user_by_login(c, login)
 
-    held_note =
-      if Delegation.standing_approval?(c.patch.id, undelegatee.login) do
-        ~s{ Note: the approval #{undelegatee.login} already gave still counts. A reviewer can retract it with `bors r-`.}
-      else
-        ""
-      end
-
     Permission.undelegate(undelegatee.id, c.patch.id)
+
+    held_note =
+      case Delegation.approval_after_undelegation(c.patch, [undelegatee]) do
+        {:discarded, giver} ->
+          ~s{ I discarded the approval #{giver} gave, which this PR held for its bundle. A reviewer can approve it with `bors r+`.}
+
+        :stands ->
+          ~s{ Note: the approval #{undelegatee.login} already gave still counts. A reviewer can retract it with `bors r-`.}
+
+        nil ->
+          ""
+      end
 
     Labeler.reconcile_delegated(c.patch)
 

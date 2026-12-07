@@ -203,6 +203,15 @@ defmodule BorsNG.Worker.Batcher.Message do
     "Not queued: this pull request was pushed to after it was approved, so bors did not queue the new commits. Approve them with `bors r+`."
   end
 
+  # An approval in no batch needs its giver's standing to enter one.
+  def generate_message({:approval_giver_gone, login}) do
+    "Not queued: the approval was given by #{login}, who may not approve this pull request now. A reviewer can approve it with `bors r+`."
+  end
+
+  def generate_message({:held_approval_dropped, login}) do
+    "Not queued: I discarded the approval #{login} gave, which this pull request held for its bundle, since #{login} may not approve this pull request now. A reviewer can approve it with `bors r+`."
+  end
+
   # An approval is queued only into the base it was given for.
   def generate_message({:approval_base_changed, approved_into}) do
     "Not queued: this pull request's base was changed after it was approved, and the approval was for the pull request into `#{approved_into}`. Approve it again with `bors r+`."

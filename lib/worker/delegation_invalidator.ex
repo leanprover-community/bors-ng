@@ -23,10 +23,12 @@ defmodule BorsNG.Worker.DelegationInvalidator do
   messages — lives in `DELEGATION_INVALIDATION.md` at the repo root.
 
   This module has no bundle awareness, deliberately: the merge-time gate runs
-  when the `r+` is issued, and a *standing approval* that results — a queued
-  batch, or an approval held for a bundle — is not re-checked if the
-  delegation later expires or is revoked. See DELEGATION_INVALIDATION.md,
-  "standing approvals", for why that is safe.
+  when the `r+` is issued, and not again for the approval that results. One
+  in a batch stands if the delegation later expires or is revoked. One in
+  no batch yet (held for a bundle, or waiting to be queued) enters one only
+  if its giver may still approve the pull request, which the batcher checks
+  without the gate: the head and the base are bound already. See
+  DELEGATION_INVALIDATION.md, "After approval".
   """
 
   import Ecto.Query

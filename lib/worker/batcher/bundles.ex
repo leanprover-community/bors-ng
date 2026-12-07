@@ -53,16 +53,19 @@ defmodule BorsNG.Worker.Batcher.Bundles do
   end
 
   @doc """
-  Record a reviewer's approval on a bundled patch. The approval is held until
-  the rest of the bundle is approved. Returns the updated patch.
+  Record an approval on a bundled patch, under the name `reviewer` and given
+  by the user whose id is `approver_id` (nil if bors does not know who gave
+  it). The approval is held until the rest of the bundle is approved.
+  Returns the updated patch.
 
-  The held approval is not re-validated against delegation state when the
-  bundle later queues: if the reviewer approved under a delegation that has
-  since expired or been revoked, the approval still counts. That is deliberate
-  — the fail-closed delegation gate already ran when the `r+` was issued, and
-  a push to this patch drops the hold via the batcher's cancel path, so
-  re-approval goes back through the gate. See DELEGATION_INVALIDATION.md,
-  "standing approvals".
+  A held approval is in no batch yet, so it needs its giver's standing to
+  enter one, as an approval waiting to be queued does: when the bundle
+  queues, an approval whose giver may no longer approve the pull request
+  (`held_approver/1`) is discarded with a comment, and the bundle waits for
+  a fresh `bors r+`. `bors delegate-` and the expiry of a delegation discard
+  the approval its holder gave up front, and say so. Once in a batch, the
+  approval stands until it merges, a push cancels it, or someone says
+  `bors r-`. See DELEGATION_INVALIDATION.md, "After approval".
 
   Invariant: a draft cannot hold an approval. It is enforced in `Command.run/1`,
   which refuses `r+` (and everything else that could lead to a merge) on a
@@ -71,11 +74,35 @@ defmodule BorsNG.Worker.Batcher.Bundles do
   no draft guard here or in `patch_preflight`; the backstop for both is
   `complete_batch/3`, which refuses to push a batch containing a draft.
   """
-  def hold_approval(patch, reviewer) do
+  def hold_approval(patch, reviewer, approver_id) do
     patch
-    |> Patch.changeset(%{bundle_reviewer: reviewer})
+    |> Patch.changeset(%{bundle_reviewer: reviewer, bundle_approver_id: approver_id})
     |> Repo.update!()
   end
+
+  @doc """
+  Who gave the approval this patch holds for its bundle: the user bors
+  recorded, or, for an approval held before bors recorded who gave it, the
+  user whose login is the name it is held under. Nil if the patch holds
+  none, or if no user has that login (a name given with `bors r=`).
+  """
+  def held_approver(%Patch{bundle_reviewer: nil}), do: nil
+
+  def held_approver(%Patch{bundle_approver_id: id} = patch) when is_integer(id) do
+    Repo.get(BorsNG.Database.User, id) || held_approver(%{patch | bundle_approver_id: nil})
+  end
+
+  def held_approver(%Patch{bundle_reviewer: login}) do
+    Repo.get_by(BorsNG.Database.User, login: login)
+  end
+
+  @doc """
+  Whether the approval this patch holds for its bundle is held, not yet in
+  a waiting or running batch. A bundle's members keep `bundle_reviewer`
+  while their batch runs.
+  """
+  def held_outside_batch?(%Patch{bundle_reviewer: nil}), do: false
+  def held_outside_batch?(patch), do: not in_incomplete_batch?(patch)
 
   @doc """
   Drop the approval held on this patch, if any. After an r-, close, or new
@@ -84,7 +111,9 @@ defmodule BorsNG.Worker.Batcher.Bundles do
   def drop_held_approval(patch_id) do
     case Repo.get(Patch, patch_id) do
       %Patch{bundle_reviewer: reviewer} = patch when not is_nil(reviewer) ->
-        patch |> Patch.changeset(%{bundle_reviewer: nil}) |> Repo.update!()
+        patch
+        |> Patch.changeset(%{bundle_reviewer: nil, bundle_approver_id: nil})
+        |> Repo.update!()
 
       _ ->
         :ok
@@ -105,7 +134,7 @@ defmodule BorsNG.Worker.Batcher.Bundles do
       where: p.id in ^Enum.map(patches, & &1.id),
       where: not is_nil(p.bundle_reviewer)
     )
-    |> Repo.update_all(set: [bundle_reviewer: nil])
+    |> Repo.update_all(set: [bundle_reviewer: nil, bundle_approver_id: nil])
   end
 
   @doc """
@@ -302,6 +331,7 @@ defmodule BorsNG.Worker.Batcher.Bundles do
               |> Patch.changeset(%{
                 bundle_id: nil,
                 bundle_reviewer: nil,
+                bundle_approver_id: nil,
                 stacked_on_id: nil,
                 retargeted_from: nil
               })

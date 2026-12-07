@@ -112,13 +112,52 @@ defmodule BorsNG.Database.Context.DelegationTest do
       refute Enum.any?(comments(), &String.contains?(&1, "still counts"))
     end
 
-    test "expired notice says a held bundle approval still counts", %{
+    # A held approval is in no batch yet, and needs its giver's standing to
+    # enter one.
+    test "expired notice says a held bundle approval is discarded", %{
       user: user,
       patch: patch
     } do
       patch
-      |> Patch.changeset(%{bundle_reviewer: "alice"})
+      |> Patch.changeset(%{bundle_reviewer: "alice", bundle_approver_id: user.id})
       |> Repo.update!()
+
+      past =
+        NaiveDateTime.utc_now()
+        |> NaiveDateTime.add(-3600, :second)
+        |> NaiveDateTime.truncate(:second)
+
+      Repo.insert!(%UserPatchDelegation{
+        user_id: user.id,
+        patch_id: patch.id,
+        expires_at: past,
+        delegated_at_commit: "abc"
+      })
+
+      Delegation.sweep()
+
+      assert [] == Repo.all(UserPatchDelegation)
+      assert Repo.get!(Patch, patch.id).bundle_reviewer == nil
+      assert Enum.any?(comments(), &String.contains?(&1, "expired"))
+      assert Enum.any?(comments(), &String.contains?(&1, "I discarded the approval @alice gave"))
+      assert Enum.any?(comments(), &String.contains?(&1, "bors r+"))
+      refute Enum.any?(comments(), &String.contains?(&1, "still counts"))
+    end
+
+    test "expired notice says an approval queued in a batch still counts", %{
+      proj: proj,
+      user: user,
+      patch: patch
+    } do
+      batch =
+        Repo.insert!(%Batch{
+          project_id: proj.id,
+          into_branch: "master",
+          state: :waiting,
+          last_polled: 0
+        })
+
+      Repo.insert!(%LinkPatchBatch{batch_id: batch.id, patch_id: patch.id, reviewer: "alice"})
 
       past =
         NaiveDateTime.utc_now()
