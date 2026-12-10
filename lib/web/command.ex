@@ -1521,20 +1521,25 @@ defmodule BorsNG.Command do
       now = NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second)
       expires_at = NaiveDateTime.add(now, duration, :second)
 
-      Permission.delegate(delegatee, c.patch,
-        expires_at: expires_at,
-        delegated_at_commit: c.patch.commit
-      )
+      case delegate_at_base(c, delegatee, expires_at) do
+        :delegated ->
+          Labeler.reconcile_delegated(conn, toml, c.patch)
 
-      Labeler.reconcile_delegated(conn, toml, c.patch)
+          Project.ping!(c.project.id)
 
-      Project.ping!(c.project.id)
+          msg =
+            ~s{:v: #{delegatee.login} can now approve this pull request until #{format_expires_at(expires_at)} (in #{format_duration(duration)}). To approve and merge, reply with `bors r+`. More detailed instructions are available [here](https://bors.tech/documentation/getting-started/#reviewing-pull-requests).} <>
+              delegation_paths_note(toml)
 
-      msg =
-        ~s{:v: #{delegatee.login} can now approve this pull request until #{format_expires_at(expires_at)} (in #{format_duration(duration)}). To approve and merge, reply with `bors r+`. More detailed instructions are available [here](https://bors.tech/documentation/getting-started/#reviewing-pull-requests).} <>
-          delegation_paths_note(toml)
+          GitHub.post_comment!(conn, c.pr_xref, msg)
 
-      GitHub.post_comment!(conn, c.pr_xref, msg)
+        {:base_changed, base} ->
+          GitHub.post_comment!(
+            conn,
+            c.pr_xref,
+            BorsNG.WebhookController.base_changed_message(c.patch.into_branch, base)
+          )
+      end
     else
       GitHub.post_comment!(
         conn,
@@ -1542,6 +1547,32 @@ defmodule BorsNG.Command do
         ~s{:lock: Delegation requires an explicit expiration. Pass `for=24h`, `for=7d`, or `for=2w`, or have a reviewer set `default_expiry_sec` under `[delegation]` in `bors.toml`.}
       )
     end
+  end
+
+  # A delegation is for the pull request into the base whose `bors.toml`
+  # this command read. It is written under the row's lock, which a change of
+  # base takes before it ends the delegations (`Syncer.sync_patch/2`), and
+  # only while the row has that base: a change of base that lands first
+  # leaves nothing written, and one that lands after ends this delegation
+  # with the others.
+  defp delegate_at_base(c, delegatee, expires_at) do
+    {:ok, result} =
+      Repo.transaction(fn ->
+        case Repo.one!(Patch.for_update(c.patch.id)) do
+          %Patch{into_branch: base} when base == c.patch.into_branch ->
+            Permission.delegate(delegatee, c.patch,
+              expires_at: expires_at,
+              delegated_at_commit: c.patch.commit
+            )
+
+            :delegated
+
+          %Patch{into_branch: base} ->
+            {:base_changed, base}
+        end
+      end)
+
+    result
   end
 
   defp fetch_bors_toml(conn, c) do

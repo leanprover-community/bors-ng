@@ -82,6 +82,20 @@ defmodule BorsNG.Database.Patch do
   @spec base?(t, binary | nil) :: boolean
   def base?(%Patch{} = patch, base), do: is_base(patch, base)
 
+  @doc """
+  The patch's row, read under a lock that lasts until the transaction around
+  the read ends. What is given for the pull request into its base, and what
+  a change of base ends, are written under it: a change of base
+  (`Syncer.sync_patch/2`), a delegation (`bors d+`), an approval held for a
+  bundle, its discard after `bors d-`, and the queueing of a bundle. Read
+  it in `Repo.transaction/1`, and lock several rows in the order of their
+  ids.
+  """
+  @spec for_update(id) :: Ecto.Queryable.t()
+  def for_update(id) do
+    from(p in Patch, where: p.id == ^id, lock: "FOR UPDATE")
+  end
+
   @spec all_for_batch(Batch.id()) :: Ecto.Queryable.t()
   def all_for_batch(batch_id) do
     from(p in Patch,

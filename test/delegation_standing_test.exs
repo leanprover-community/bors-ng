@@ -292,6 +292,37 @@ defmodule BorsNG.DelegationStandingTest do
     await_background_tasks()
   end
 
+  # Runs `start`, and holds GitHub when it is asked for `branch`'s
+  # `bors.toml`. Runs `meanwhile` there, then lets GitHub answer.
+  defp at_toml_read(proj, branch, start, meanwhile) do
+    test = self()
+    github = Process.whereis(BorsNG.GitHub)
+
+    hook = fn
+      :waiting, {:in, {:"$gen_call", _, {:get_file, _, {^branch, "bors.toml"}}}}, _ ->
+        send(test, :held)
+
+        receive do
+          :go -> :done
+        end
+
+      state, _, _ ->
+        state
+    end
+
+    :sys.install(github, {hook, :waiting})
+
+    try do
+      start.()
+      assert_receive :held, 5_000
+      meanwhile.()
+      send(github, :go)
+      settle(proj)
+    after
+      :sys.remove(github, hook)
+    end
+  end
+
   # Waits for a worker to handle what is already in its mailbox. A batcher
   # with nothing left to do stops itself.
   defp sync_with(pid) do
@@ -722,6 +753,21 @@ defmodule BorsNG.DelegationStandingTest do
 
       assert Repo.get!(Patch, patch.id).into_branch == "old"
       assert [] == comments()
+    end
+
+    # `bors d+` reads the base's `bors.toml` before it delegates: a change of
+    # base that lands meanwhile is not followed by a delegation on the new
+    # base.
+    test "do not begin on the new base when it is changed while `bors d+` reads the old one's",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      at_toml_read(proj, "master", fn -> say(reviewer, "bors d+ for=24h") end, fn ->
+        Syncer.sync_patch(proj.id, pr(base_ref: "old"))
+      end)
+
+      assert [] == delegations()
+      assert Repo.get!(Patch, patch.id).into_branch == "old"
+      refute commented?("can now approve")
+      assert WebhookController.base_changed_message("master", "old") in comments()
     end
 
     test "the reply to a change of base cannot be parsed as a command" do
