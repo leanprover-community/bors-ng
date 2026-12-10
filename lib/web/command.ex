@@ -1417,6 +1417,18 @@ defmodule BorsNG.Command do
       {commenter, cmd, commit, base} ->
         replay(c, commenter, cmd, {commit, base})
 
+      # The walk of the log stopped at `bors r-`, `bors try-`, a close or a
+      # draft: say which, and what it ended.
+      {:ended, log, ended} ->
+        c.project.repo_xref
+        |> Project.installation_connection(Repo)
+        |> GitHub.post_comment!(
+          c.pr_xref,
+          Batcher.Message.generate_message(
+            {:nothing_to_retry, log.cmd, log.user && log.user.login, ended}
+          )
+        )
+
       nil ->
         c.project.repo_xref
         |> Project.installation_connection(Repo)

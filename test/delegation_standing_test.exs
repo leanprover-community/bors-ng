@@ -456,9 +456,9 @@ defmodule BorsNG.DelegationStandingTest do
       settle(proj)
 
       assert nil == queued_link(patch)
-      # The draft or the close ended the approval itself, as `bors r-` does
+      # The draft ended the approval itself, as `bors r-` does
       # (approval_end_test.exs), so there is nothing to repeat.
-      assert "Nothing to retry." in comments()
+      assert "Nothing to retry: this pull request was made a draft after the last approval." in comments()
     end
 
     test "a delegate's, after the pull request was closed and reopened: a member's retry does not queue it",
@@ -476,9 +476,9 @@ defmodule BorsNG.DelegationStandingTest do
       settle(proj)
 
       assert nil == queued_link(patch)
-      # The draft or the close ended the approval itself, as `bors r-` does
+      # The close ended the approval itself, as `bors r-` does
       # (approval_end_test.exs), so there is nothing to repeat.
-      assert "Nothing to retry." in comments()
+      assert "Nothing to retry: this pull request was closed after the last approval." in comments()
     end
 
     test "a reviewer's, taken off the project since: a member's retry does not queue it",
