@@ -323,10 +323,15 @@ without merging**, and **changing its base branch**.
 
 The first two signal the PR is no longer an active candidate to merge under
 the granted trust, so bors wipes every delegation on the patch (and
-reconciles the `delegated` label off). A PR that bors *merges* is left alone —
-its delegations simply expire and are swept normally. These wipes live in the
-`do_webhook_pr` handler; see `LIFECYCLE_LABELS.md` (the `delegated`
-reconcile-points table) for the full lifecycle.
+reconciles the `delegated` label off). A PR that GitHub reports as merged is
+left alone — its delegations simply expire and are swept normally. That is a
+merge made on GitHub, and one by bors without `use_squash_merge`, which
+pushes a merge of the head to the base. With `use_squash_merge`, bors pushes
+a squash of the PR to the base and closes the PR itself, so GitHub reports a
+close that is not a merge, and its delegations are wiped as for any such
+close. These wipes live in the `do_webhook_pr` handler; see
+`LIFECYCLE_LABELS.md` (the `delegated` reconcile-points table) for the full
+lifecycle.
 
 They end the PR's approval too, whoever gave it, as `bors r-` does: they
 cancel its batch and drop an approval held for its bundle, and they log an
@@ -334,7 +339,10 @@ entry (`Logging.log_approval_ended/2`) that both readers of the log stop at.
 So after a reopen, or "ready for review", at the same head and base,
 `bors retry` finds nothing to repeat (not even a try, as after `bors r-`),
 and a wait to queue the approval ends at its next poll. The approval needs a
-new `bors r+`. A merge, which also arrives as a close, logs nothing.
+new `bors r+`. A close that GitHub reports as a merge logs nothing. A squash
+merge by bors (`use_squash_merge`) is reported as a close that is not a
+merge, as above, and logs the end of the approval after the merge, as any
+close does: a `bors retry` then finds nothing to repeat.
 
 A change of base moves the pull request onto another branch's `[delegation]`
 options (see [bors.toml provenance](#borstoml-provenance)). The wipe is in

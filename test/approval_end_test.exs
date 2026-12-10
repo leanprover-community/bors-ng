@@ -525,8 +525,10 @@ defmodule BorsNG.ApprovalEndTest do
       assert %{reviewer: "reviewer", patch: %{commit: @h1}} = queued_link(patch)
     end
 
-    test "merged by bors: the close logs nothing",
-         %{proj: proj, patch: patch, reviewer: reviewer} do
+    # Without `use_squash_merge`, bors pushes a merge of the head to the base,
+    # and GitHub reports the close as a merge.
+    test "merged by bors with a merge commit: the close, a merge, logs nothing",
+         %{proj: proj, reviewer: reviewer} do
       say(reviewer, "bors r+")
       settle(proj)
       assert build(proj, :ok) == "ini" <> @h1
@@ -536,6 +538,42 @@ defmodule BorsNG.ApprovalEndTest do
       settle(proj)
 
       assert logged == Repo.all(Log)
+    end
+
+    # With `use_squash_merge`, bors pushes a squash of the pull request to the
+    # base and closes the pull request itself, so GitHub reports a close that
+    # is not a merge. It is handled as one: the end of the approval is logged,
+    # and the delegations end. The pull request is merged already.
+    test "squash-merged by bors: the close, not a merge, logs the end of the approval and ends the delegations",
+         %{proj: proj, patch: patch, reviewer: reviewer, author: author} do
+      update_mock(fn repo ->
+        repo
+        |> put_in(
+          [:files, "staging.tmp", "bors.toml"],
+          @build_toml <> "use_squash_merge = true\n"
+        )
+        |> put_in([:branches, "staging-squash-merge.tmp"], "")
+      end)
+
+      delegate!(author, patch)
+      say(reviewer, "bors r+")
+      settle(proj)
+      build(proj, :ok)
+
+      # bors closed the pull request itself, and GitHub does not call it merged.
+      assert %{state: :closed, merged: false} = mock().pulls[1]
+      assert commented?("Pull request successfully merged into master")
+
+      pr_event("closed", state: :closed)
+      settle(proj)
+
+      assert [{:approval_ended, :closed}] ==
+               Log
+               |> Repo.all()
+               |> Enum.map(& &1.cmd)
+               |> Enum.filter(&match?({:approval_ended, _}, &1))
+
+      assert [] == delegations()
     end
   end
 

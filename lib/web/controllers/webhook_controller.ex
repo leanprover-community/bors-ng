@@ -601,8 +601,13 @@ defmodule BorsNG.WebhookController do
     Repo.update!(Patch.changeset(p, %{open: false}))
 
     # A close ends the approval as `bors r-` does, so that a reopen does not
-    # bring it back for `bors retry` or for a wait to queue it. A bors merge
-    # also arrives here, and has no approval left to end.
+    # bring it back for `bors retry` or for a wait to queue it. A merge that
+    # GitHub reports as one (`pr.merged`) arrives here too, and logs nothing:
+    # bors's own without `use_squash_merge`, which pushes a merge of the head
+    # to the base, and one made on GitHub. With `use_squash_merge`, bors
+    # pushes a squash of the pull request and closes it itself, and GitHub
+    # reports a close that is not a merge: it is logged as any close is,
+    # after the merge, and ends nothing that a merged pull request needs.
     unless pr.merged, do: Logging.log_approval_ended(p, :closed)
 
     # Ensure a closed PR is removed from any waiting/running batches and try jobs
@@ -614,10 +619,12 @@ defmodule BorsNG.WebhookController do
     BranchDeleter.delete(p)
 
     # A PR abandoned without merging has no reason to keep its delegations, so
-    # wipe them and take the `delegated` label off. A bors *merge* also arrives
-    # here as a "closed" event, but we deliberately leave a merged PR's
-    # delegations and labels in place as a historical record (the rows expire
-    # and get swept in time; see LIFECYCLE_LABELS.md).
+    # wipe them and take the `delegated` label off. A merge that GitHub
+    # reports as one also arrives here as a "closed" event, and we
+    # deliberately leave its delegations and labels in place as a historical
+    # record (the rows expire and get swept in time; see LIFECYCLE_LABELS.md).
+    # A squash merge by bors (`use_squash_merge`) arrives as a close that is
+    # not a merge, and its delegations are wiped as an abandoned PR's are.
     unless pr.merged do
       Permission.undelegate_patch(p.id)
       Labeler.reconcile_delegated(p)
