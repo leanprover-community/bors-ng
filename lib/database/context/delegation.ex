@@ -206,24 +206,34 @@ defmodule BorsNG.Database.Context.Delegation do
 
   An approval that bors waits to queue (the prerun poll) cannot be told
   from the database: the batcher checks its giver when the statuses come.
+
+  The patch's row is read, and a held approval discarded, under the row's
+  lock (`Patch.for_update/1`), which the batcher takes on every member as it
+  links a bundle to a batch: the approval is discarded only if it is in no
+  batch once the batcher has linked or let go of the bundle.
   """
   def approval_after_undelegation(%Patch{id: patch_id}, users) do
-    patch = Repo.get!(Patch, patch_id)
-    giver = Bundles.held_approver(patch)
+    {:ok, result} =
+      Repo.transaction(fn ->
+        patch = Repo.one!(Patch.for_update(patch_id))
+        giver = Bundles.held_approver(patch)
 
-    cond do
-      giver != nil and Enum.any?(users, &(&1.id == giver.id)) and
-        Bundles.held_outside_batch?(patch) and
-          not Permission.permission?(:reviewer, giver, patch) ->
-        Bundles.drop_held_approval(patch.id)
-        {:discarded, giver.login}
+        cond do
+          giver != nil and Enum.any?(users, &(&1.id == giver.id)) and
+            Bundles.held_outside_batch?(patch) and
+              not Permission.permission?(:reviewer, giver, patch) ->
+            Bundles.drop_held_approval(patch.id)
+            {:discarded, giver.login}
 
-      Enum.any?(users, &standing_approval?(patch.id, &1)) ->
-        :stands
+          Enum.any?(users, &standing_approval?(patch.id, &1)) ->
+            :stands
 
-      true ->
-        nil
-    end
+          true ->
+            nil
+        end
+      end)
+
+    result
   end
 
   # Whether the approval the patch holds for its bundle, in no batch yet, was
