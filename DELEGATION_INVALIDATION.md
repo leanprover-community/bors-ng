@@ -201,7 +201,11 @@ and the same fail-closed refusal. The check reads the delegation's paths in
 the `bors.toml` of the base the command saw. The attemptor then builds only
 that commit, into that base: if the head has moved, or a person has changed
 the base, by the time it takes the try, it does not start it, and says so.
-A base that bors moved for the patch's bundle ends nothing.
+A base that bors moved for the patch's bundle ends nothing. A try that waits
+behind another keeps the head and the base it was asked for, and is built
+from that head into that base when its turn comes; if the pull request has
+another head by then, nothing is built, bors says so, and the next waiting
+try starts.
 
 ### `bors retry`
 

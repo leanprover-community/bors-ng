@@ -201,11 +201,39 @@ defmodule BorsNG.Worker.Attemptor do
     end
   end
 
+  # A try builds the head it was asked for, or nothing. A push's cancel is a
+  # cast, and one cast while the attemptor completes a try is handled after
+  # the callback that starts the next waiting try: so a waiting try is
+  # checked here against the head its pull request has now. One made before
+  # bors recorded the head builds the head the pull request has.
   defp start_attempt(attempt, project) do
     attempt =
       attempt
       |> Repo.preload(patch: [:author])
 
+    case attempt.patch_commit do
+      nil -> build_attempt(attempt, project, attempt.patch.commit)
+      head when head == attempt.patch.commit -> build_attempt(attempt, project, head)
+      _moved -> head_moved(attempt, project)
+    end
+  end
+
+  # Nothing is built, and the next waiting try starts: the attemptor's poll
+  # stops when no try runs, so nothing else would start it. The push's
+  # cancel then finds nothing to cancel.
+  defp head_moved(attempt, project) do
+    attempt
+    |> Attempt.changeset_state(%{state: :canceled})
+    |> Repo.update!()
+
+    project
+    |> get_repo_conn()
+    |> send_message(attempt.patch, :try_head_moved)
+
+    maybe_start_next_attempt(:canceled, project)
+  end
+
+  defp build_attempt(attempt, project, head) do
     stmp = "#{project.trying_branch}.tmp"
     repo_conn = get_repo_conn(project)
 
@@ -233,7 +261,7 @@ defmodule BorsNG.Worker.Attemptor do
       GitHub.merge_branch!(
         repo_conn,
         %{
-          from: patch.commit,
+          from: head,
           to: stmp,
           commit_message: "[ci skip][skip ci][skip netlify] -bors-staging-tmp-#{patch.pr_xref}"
         }
@@ -301,7 +329,7 @@ defmodule BorsNG.Worker.Attemptor do
                    %{
                      branch: project.trying_branch,
                      tree: merged.tree,
-                     parents: [base.commit, patch.commit],
+                     parents: [base.commit, head],
                      commit_message: commit_message,
                      committer: toml.committer
                    }
