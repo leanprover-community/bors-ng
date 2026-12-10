@@ -320,7 +320,7 @@ defmodule BorsNG.ApprovedHeadTest do
   # is given under, and no giver) and the patch as the batcher had it then.
   defp fire_poll(proj, reviewer, armed, try_num \\ 1) do
     pid = batcher(proj)
-    send(pid, {:prerun_poll, try_num, {{reviewer, nil}, armed}})
+    send(pid, {:prerun_poll, try_num, {{reviewer, nil}, armed, nil}})
     settle(proj)
   end
 
