@@ -60,7 +60,12 @@ defmodule BorsNG.ApprovalEndTest do
 
   @waiting Message.generate_message({:preflight, :waiting})
   @duplicate Message.generate_message({:preflight, :duplicate})
-  @nothing_to_retry "Nothing to retry."
+  @closed_since Message.generate_message(
+                  {:nothing_to_retry, {:approval_ended, :closed}, nil, :approval}
+                )
+  @draft_since Message.generate_message(
+                 {:nothing_to_retry, {:approval_ended, :draft}, nil, :approval}
+               )
   @bundle_waiting Message.generate_message({:bundle_waiting, [2]})
   @bundle_waiting_for_1 Message.generate_message({:bundle_waiting, [1]})
   @last_unapproved Message.generate_message({:bundle_last_unapproved, :awaiting_review})
@@ -497,7 +502,7 @@ defmodule BorsNG.ApprovalEndTest do
       settle(proj)
 
       assert nil == queued_link(patch)
-      assert @nothing_to_retry in comments()
+      assert @closed_since in comments()
 
       # A fresh approval is queued.
       say(reviewer, "bors r+")
@@ -518,7 +523,7 @@ defmodule BorsNG.ApprovalEndTest do
       settle(proj)
 
       assert nil == queued_link(patch)
-      assert @nothing_to_retry in comments()
+      assert @draft_since in comments()
 
       say(reviewer, "bors r+")
       settle(proj)
@@ -577,6 +582,60 @@ defmodule BorsNG.ApprovalEndTest do
     end
   end
 
+  # `bors retry` says what ended the last approval or try, when the walk of
+  # the log stops at it.
+  describe "a retry that finds nothing to repeat" do
+    test "after `bors r-`: it says who said it",
+         %{proj: proj, reviewer: reviewer, member: member, patch: patch} do
+      approve_and_fail(proj, patch, reviewer)
+      say(reviewer, "bors r-")
+      settle(proj)
+
+      say(member, "bors retry")
+      settle(proj)
+
+      assert "Nothing to retry: reviewer said `bors r-` after the last approval." in comments()
+    end
+
+    test "after `bors try-`: it says who said it",
+         %{proj: proj, member: member} do
+      say(member, "bors try")
+      settle(proj)
+      say(member, "bors try-")
+      settle(proj)
+
+      say(member, "bors retry")
+      settle(proj)
+
+      assert "Nothing to retry: member said `bors try-` after the last try." in comments()
+    end
+
+    test "after a `bors r-` with no approval or try before it: it says only that",
+         %{proj: proj, reviewer: reviewer, member: member} do
+      say(reviewer, "bors r-")
+      settle(proj)
+
+      say(member, "bors retry")
+      settle(proj)
+
+      assert "Nothing to retry." in comments()
+    end
+
+    test "the replies cannot be parsed as commands" do
+      for ended_by <- [
+            :deactivate,
+            :try_cancel,
+            {:approval_ended, :closed},
+            {:approval_ended, :draft}
+          ],
+          login <- ["reviewer", nil],
+          ended <- [:approval, :try] do
+        reply = Message.generate_message({:nothing_to_retry, ended_by, login, ended})
+        assert [] == Command.parse(reply), reply
+      end
+    end
+  end
+
   # As after `bors r-`, which stops a retry of a try as well.
   test "a try before a close and a reopen is not repeated by a retry",
        %{proj: proj, member: member} do
@@ -593,7 +652,7 @@ defmodule BorsNG.ApprovalEndTest do
     say(member, "bors retry")
     settle(proj)
 
-    assert @nothing_to_retry in comments()
+    assert "Nothing to retry: this pull request was closed after the last try." in comments()
     assert branch("trying") == ""
   end
 

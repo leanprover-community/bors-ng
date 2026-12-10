@@ -43,7 +43,7 @@ defmodule BorsNG.Database.Context.Logging do
   def most_recent_cmd(patch) do
     case most_recent_replayable(patch) do
       {user, cmd, _commit, _base} -> {user, cmd}
-      nil -> nil
+      _ -> nil
     end
   end
 
@@ -51,9 +51,16 @@ defmodule BorsNG.Database.Context.Logging do
   The command `bors retry` would replay, who gave it, and the pull request's
   head and base when they did (each nil for a command logged before bors
   recorded it).
+
+  When the last approval or try was ended since, by `bors r-`, `bors try-`,
+  or a close or a draft (`log_approval_ended/2`), `{:ended, log, ended}`
+  instead: the entry that ended it, with its user, and `:approval` or `:try`
+  for what it ended. Nil if the log holds no approval or try to replay.
   """
   @spec most_recent_replayable(Patch.t()) ::
-          {User.t(), BorsNG.Command.cmd(), binary | nil, binary | nil} | nil
+          {User.t(), BorsNG.Command.cmd(), binary | nil, binary | nil}
+          | {:ended, Log.t(), :approval | :try}
+          | nil
   def most_recent_replayable(%Patch{id: id}) do
     from(l in Log)
     |> where([l], l.patch_id == ^id)
@@ -88,17 +95,26 @@ defmodule BorsNG.Database.Context.Logging do
 
   # Walk the command history from most recent to oldest.
   # - Return {:activate} / {:try, _} immediately — these are replayable.
-  # - Return nil on :deactivate / :try_cancel — the last intent was to stop;
+  # - Stop on :deactivate / :try_cancel — the last intent was to stop;
   #   do not replay past a deliberate cancellation. A close that is not a
-  #   merge, or a draft, stops it too (`log_approval_ended/2`).
+  #   merge, or a draft, stops it too (`log_approval_ended/2`). Return the
+  #   entry, and what it ended, if an approval or a try came before it.
   # - Skip :retry and all other commands (ping, delegate, priority, etc.).
   defp find_replayable_cmd([]), do: nil
 
   defp find_replayable_cmd([%Log{cmd: cmd, user: user} = log | rest]) do
     cond do
       replayable?(cmd) -> {user, cmd, log.commit, log.into_branch}
-      stop_search?(cmd) -> nil
+      stop_search?(cmd) -> ended_by(log, rest)
       true -> find_replayable_cmd(rest)
+    end
+  end
+
+  defp ended_by(log, earlier) do
+    case Enum.find(earlier, &replayable?(&1.cmd)) do
+      nil -> nil
+      %Log{cmd: {:try, _}} -> {:ended, log, :try}
+      %Log{} -> {:ended, log, :approval}
     end
   end
 

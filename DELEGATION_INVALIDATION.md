@@ -207,7 +207,10 @@ in the name of whoever gave it. The log records the head each command was
 given at, and an approval is replayed only at that head: after a push, a
 retry cannot restore the approval the push cancelled, and the new head needs
 a fresh `r+`, which goes through the gate. A replayed try is asked for by
-whoever retries, and meets the gate a `bors try` from them would.
+whoever retries, and meets the gate a `bors try` from them would. A retry
+that finds `bors r-`, `bors try-`, a close or a draft after the last approval
+or try repeats nothing, and its reply says which, and who said `bors r-` or
+`bors try-`.
 
 The log records the base as well, and an approval is replayed only into the
 base it was given for (see

@@ -1809,9 +1809,12 @@ defmodule BorsNG.CommandTest do
       pr_xref: 1
     })
 
+    # The reply says what ended the approval.
     assert %{
              {{:installation, 91}, 14} => %{
-               comments: %{1 => ["Nothing to retry."]}
+               comments: %{
+                 1 => ["Nothing to retry: commenter said `bors r-` after the last approval."]
+               }
              }
            } = GitHub.ServerMock.get_state()
   end

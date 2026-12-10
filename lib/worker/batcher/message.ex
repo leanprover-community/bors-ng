@@ -240,6 +240,12 @@ defmodule BorsNG.Worker.Batcher.Message do
     ":-1: bors did not run `bors retry`: the approval it would repeat was given by #{login}, who may not approve this pull request now. Approve it again with `bors r+`."
   end
 
+  # `bors retry` found the last approval or try ended since
+  # (`Logging.most_recent_replayable/1`).
+  def generate_message({:nothing_to_retry, ended_by, login, ended}) do
+    "Nothing to retry: #{retry_ended_by(ended_by, login)} after the last #{ended}."
+  end
+
   def generate_message(:try_ignores_bundle) do
     "Note: `bors try` builds this pull request without the rest of its bundle, so its result may differ from the bundle's batch."
   end
@@ -949,4 +955,9 @@ defmodule BorsNG.Worker.Batcher.Message do
   def get_is_public do
     System.get_env("PUBLIC_HOST") === "app.bors.tech"
   end
+
+  defp retry_ended_by(:deactivate, login), do: "#{login || "someone"} said `bors r-`"
+  defp retry_ended_by(:try_cancel, login), do: "#{login || "someone"} said `bors try-`"
+  defp retry_ended_by({:approval_ended, :closed}, _), do: "this pull request was closed"
+  defp retry_ended_by({:approval_ended, :draft}, _), do: "this pull request was made a draft"
 end
