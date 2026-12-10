@@ -213,7 +213,7 @@ defmodule BorsNG.ApprovedHeadTest do
       "pull_request" => pr_event_body(head, state)
     }
 
-    webhook("pull_request", body)
+    handled("pull_request", body)
   end
 
   defp pr_event_body(head, state) do
@@ -231,7 +231,7 @@ defmodule BorsNG.ApprovedHeadTest do
     }
   end
 
-  defp push(head), do: assert(200 == pr_event("synchronize", head).status)
+  defp push(head), do: pr_event("synchronize", head)
 
   defp say(user, text) do
     body = %{
@@ -251,6 +251,23 @@ defmodule BorsNG.ApprovedHeadTest do
     build_conn()
     |> put_req_header("x-github-event", event)
     |> post("/webhook/github", body)
+  end
+
+  # Sends the event and waits for its handler. The request answers 200 if
+  # the handler finishes within the deadline, 50 ms here, and 202 if not:
+  # the handler then carries on, and this waits for it, and for nothing
+  # else, so that the test asserts what the event did.
+  defp handled(event, body) do
+    supervisor = BorsNG.WebhookController.TaskSupervisor
+    running = Task.Supervisor.children(supervisor)
+    conn = webhook(event, body)
+    assert conn.status in [200, 202]
+
+    (Task.Supervisor.children(supervisor) -- running)
+    |> Enum.map(&Process.monitor/1)
+    |> Enum.each(fn ref -> assert_receive {:DOWN, ^ref, :process, _, _}, 10_000 end)
+
+    conn
   end
 
   # -- waiting on the workers --------------------------------------------------
@@ -521,7 +538,7 @@ defmodule BorsNG.ApprovedHeadTest do
          %{proj: proj, patch: patch, reviewer: reviewer} do
       armed = approve_and_wait(proj, patch, reviewer)
 
-      assert 200 == pr_event("closed", @h1, "closed").status
+      pr_event("closed", @h1, "closed")
       settle(proj)
 
       refute arms_poll?(proj, fn -> fire_poll(proj, "reviewer", armed) end)
@@ -757,7 +774,7 @@ defmodule BorsNG.ApprovedHeadTest do
       assert %{reviewer: "reviewer"} = queued_link(patch)
 
       live_head(@h2)
-      assert 200 == pr_event("edited", @h2).status
+      pr_event("edited", @h2)
       settle(proj)
 
       assert nil == queued_link(patch)
@@ -773,7 +790,7 @@ defmodule BorsNG.ApprovedHeadTest do
       say(reviewer, "bors r+")
       settle(proj)
 
-      assert 200 == pr_event("edited", @h1).status
+      pr_event("edited", @h1)
       settle(proj)
 
       assert %{reviewer: "reviewer", patch: %{commit: @h1}} = queued_link(patch)
@@ -786,7 +803,7 @@ defmodule BorsNG.ApprovedHeadTest do
       delegate!(delegate, patch)
 
       live_head(@h2)
-      assert 200 == pr_event("edited", @h2).status
+      pr_event("edited", @h2)
       settle(proj)
 
       assert [] == delegations()
@@ -812,7 +829,7 @@ defmodule BorsNG.ApprovedHeadTest do
         "pull_request" => pr_event_body(@h2, "open")
       }
 
-      assert 200 == webhook("pull_request_review", body).status
+      handled("pull_request_review", body)
       settle(proj)
 
       assert nil == queued_link(patch)
