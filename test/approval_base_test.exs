@@ -153,6 +153,17 @@ defmodule BorsNG.ApprovalBaseTest do
     }
   end
 
+  # `user` is delegated on the pull request at h1, for a day.
+  defp delegate!(user, patch) do
+    Permission.delegate(user, patch,
+      expires_at:
+        NaiveDateTime.utc_now()
+        |> NaiveDateTime.truncate(:second)
+        |> NaiveDateTime.add(86_400, :second),
+      delegated_at_commit: @h1
+    )
+  end
+
   # -- webhooks --------------------------------------------------------------
 
   # The author changes the pull request's base, as GitHub's "Edit" allows.
@@ -448,6 +459,37 @@ defmodule BorsNG.ApprovalBaseTest do
       assert WebhookController.base_changed_message("side", "master", [:held_approval]) in comments()
     end
 
+    # A bundle's members keep the approval they held while their batch waits
+    # or runs. The one in the batch is merged into the branch the batch was
+    # made for.
+    for delegated <- [false, true] do
+      test "while its bundle is in a batch#{if delegated, do: ", with a delegation", else: ""}: the reply claims no discarded approval, and the batch merges it into `side`",
+           %{proj: proj, patch: patch, reviewer: reviewer, author: author} do
+        if unquote(delegated), do: delegate!(author, patch)
+
+        bundle = Repo.insert!(PatchBundle.new(proj.id))
+        Repo.update!(Patch.changeset(patch, %{bundle_id: bundle.id}))
+        say(reviewer, "bors r+")
+        settle(proj)
+        assert %{batch: %{into_branch: "side"}} = queued_link(patch)
+        assert %{bundle_reviewer: "reviewer"} = Repo.get!(Patch, patch.id)
+
+        retarget("side", "master")
+        settle(proj)
+
+        for ended <- [[:held_approval], [:delegations, :held_approval]] do
+          refute WebhookController.base_changed_message("side", "master", ended) in comments()
+        end
+
+        assert WebhookController.base_changed_message("side", "master") in comments() ==
+                 unquote(delegated)
+
+        assert %{batch: %{into_branch: "side"}} = queued_link(patch)
+        assert build(proj, :ok) == "sid" <> @h1
+        assert branch("side") == "sid" <> @h1
+      end
+    end
+
     test "while it is queued: it is merged into `side`, which it was approved for",
          %{proj: proj, patch: patch, reviewer: reviewer} do
       say(reviewer, "bors r+")
@@ -691,13 +733,7 @@ defmodule BorsNG.ApprovalBaseTest do
     # The pull request's author is delegated at h1; it is queued into `side`,
     # and tried.
     setup %{proj: proj, patch: patch, reviewer: reviewer, author: author} do
-      Permission.delegate(author, patch,
-        expires_at:
-          NaiveDateTime.utc_now()
-          |> NaiveDateTime.truncate(:second)
-          |> NaiveDateTime.add(86_400, :second),
-        delegated_at_commit: @h1
-      )
+      delegate!(author, patch)
 
       say(reviewer, "bors r+")
       say(reviewer, "bors try")
