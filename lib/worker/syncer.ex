@@ -210,23 +210,30 @@ defmodule BorsNG.Worker.Syncer do
   # in the same write. One that waits to be queued, or that a retry would
   # repeat, is compared with the base when it is used (`Patch.base?/2`). One
   # in a batch stays: the batch merges into the branch it was made for.
+  #
+  # The row is read again under its lock (`Patch.for_update/1`), and the
+  # write is made from that read. A delegation or a held approval is written
+  # under the same lock, and only while the row has the base it was given
+  # for: one written first is ended here, and one written after sees the
+  # new base.
   defp update_patch(patch, data, pr) do
-    data = forget_stale_retarget(data, patch, pr)
+    {:ok, patch} =
+      Repo.transaction(fn ->
+        patch = Repo.one!(Patch.for_update(patch.id))
+        data = forget_stale_retarget(data, patch, pr)
 
-    if retargeted?(patch, pr) do
-      changeset =
-        Patch.changeset(patch, Map.merge(data, %{bundle_reviewer: nil, bundle_approver_id: nil}))
-
-      {:ok, patch} =
-        Repo.transaction(fn ->
+        if retargeted?(patch, pr) do
           Permission.undelegate_patch(patch.id)
-          Repo.update!(changeset)
-        end)
 
-      patch
-    else
-      Repo.update!(Patch.changeset(patch, data))
-    end
+          patch
+          |> Patch.changeset(Map.merge(data, %{bundle_reviewer: nil, bundle_approver_id: nil}))
+          |> Repo.update!()
+        else
+          Repo.update!(Patch.changeset(patch, data))
+        end
+      end)
+
+    patch
   end
 
   @doc """

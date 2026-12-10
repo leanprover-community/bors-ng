@@ -341,6 +341,14 @@ the webhook path (`sync_pr/3` in `webhook_controller.ex`) adds the comment
 and reconciles the label. As a revocation it voids no approval in a batch;
 what the change of base itself does to an approval is the next section.
 
+`bors d+` reads the base's `bors.toml` before it delegates, and a change of
+base can land meanwhile. The sync takes the patch row's lock
+(`Patch.for_update/1`) and reads the row again under it before it ends the
+delegations, and `bors d+` writes its delegation under the same lock, only
+while the row has the base whose `bors.toml` it read. A change that lands
+first leaves `bors d+` nothing to write, and it says that the base changed;
+one that lands after ends the new delegation with the others.
+
 A base that bors changed itself is not a person's choice and ends nothing:
 bors retargets the members of a bundle when it queues them, and records the
 new base on the row before GitHub's `edited` event echoes it, so the sync sees
