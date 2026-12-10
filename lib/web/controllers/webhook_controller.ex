@@ -427,14 +427,17 @@ defmodule BorsNG.WebhookController do
     stored = Repo.get_by(Patch, project_id: project.id, pr_xref: pr.number)
 
     # Read before the sync, which ends a retargeted patch's delegations and
-    # drops the approval it holds for its bundle.
+    # drops the approval it holds for its bundle. A bundle's members keep
+    # that approval on their rows while their batch waits or runs, and the
+    # batch merges into the branch it was made for: the reply tells of a
+    # discarded approval only if it was held outside a batch.
     retargeted = stored != nil and Syncer.retargeted?(stored, pr)
 
     ended_at_old_base =
       if retargeted do
         [
           delegations: Permission.patch_has_active_delegation?(stored.id),
-          held_approval: stored.bundle_reviewer != nil
+          held_approval: Bundles.held_outside_batch?(stored)
         ]
         |> Enum.filter(&elem(&1, 1))
         |> Keyword.keys()
