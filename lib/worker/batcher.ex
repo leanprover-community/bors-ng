@@ -241,7 +241,7 @@ defmodule BorsNG.Worker.Batcher do
 
         case patch_preflight(repo_conn, patch) do
           {:ok, max_batch_size} ->
-            activate_given(repo_conn, approval, patch, max_batch_size)
+            activate_given(repo_conn, approval, patch, base, max_batch_size)
 
           {:waiting, toml} ->
             handle_waiting_preflight(repo_conn, approval, patch, 0, toml)
@@ -543,11 +543,11 @@ defmodule BorsNG.Worker.Batcher do
   # now, after a wait (whose giver may have lost it since), or held for its
   # bundle (`drop_held_without_standing/2`). Once in a batch, it stands until
   # it merges, a push cancels it, or someone says `bors r-`.
-  defp activate_given(repo_conn, approval, patch, max_batch_size) do
+  defp activate_given(repo_conn, approval, patch, base, max_batch_size) do
     {reviewer, giver} = approval_giver(approval)
 
     if may_approve?(giver, patch) do
-      activate(reviewer, giver && giver.id, patch, max_batch_size)
+      activate(reviewer, giver && giver.id, patch, base, max_batch_size)
     else
       Logger.info("Patch #{patch.id}: #{giver.login} may no longer approve it; not queued")
       send_message(repo_conn, [patch], {:approval_giver_gone, giver.login})
@@ -578,14 +578,29 @@ defmodule BorsNG.Worker.Batcher do
   # unbundled patch is queued directly (run/3, the upstream path); a bundled
   # one holds its approval on the patch row until every member of the bundle
   # is approved, then all members enter the same batch together (run_bundle/4).
-  defp activate(reviewer, approver_id, patch, max_batch_size) do
+  #
+  # `base` is the base the approval was given for. The preflight has called
+  # GitHub since the row was read, and a person may have changed the base
+  # meanwhile: the approval is held only while the row still has it
+  # (`Bundles.hold_approval/4`). An unbundled patch is queued into a batch for
+  # the branch it was read with, which is the approved one.
+  defp activate(reviewer, approver_id, patch, base, max_batch_size) do
     case patch.bundle_id do
       nil ->
         run(reviewer, patch, max_batch_size)
 
       bundle_id ->
-        patch = Bundles.hold_approval(patch, reviewer, approver_id)
-        activate_bundle(patch, bundle_id, max_batch_size)
+        case Bundles.hold_approval(patch, reviewer, approver_id, base) do
+          :base_changed ->
+            Logger.info("Patch #{patch.id} moved from base #{base} before its approval was held")
+
+            Repo.get!(Project, patch.project_id)
+            |> get_repo_conn()
+            |> send_message([patch], {:approval_base_changed, base})
+
+          patch ->
+            activate_bundle(patch, bundle_id, max_batch_size)
+        end
     end
   end
 
@@ -1012,7 +1027,7 @@ defmodule BorsNG.Worker.Batcher do
 
     # Approved, off the queue, and needing a human: the same standing as a
     # draft ejected at merge time, so drop what it held and flag it. A draft
-    # cannot hold a bundle approval either (`Bundles.hold_approval/3`).
+    # cannot hold a bundle approval either (`Bundles.hold_approval/4`).
     dropped_by_draft = drafted_patches ++ Enum.map(pulled_by_draft, & &1.patch)
     Bundles.drop_held_approvals(dropped_by_draft)
     Labeler.mark_awaiting_requeue(repo_conn, batch.into_branch, dropped_by_draft)
@@ -2258,11 +2273,17 @@ defmodule BorsNG.Worker.Batcher do
             Logger.info("Patch #{patch.id} no longer holds an approval, exiting prerun poll")
 
           reviewer ->
-            activate(reviewer, patch.bundle_approver_id, patch, max_batch_size)
+            activate(
+              reviewer,
+              patch.bundle_approver_id,
+              patch,
+              armed.into_branch,
+              max_batch_size
+            )
         end
 
       {:ok, max_batch_size} ->
-        activate_given(repo_conn, approval, patch, max_batch_size)
+        activate_given(repo_conn, approval, patch, armed.into_branch, max_batch_size)
 
       {:waiting, toml} ->
         handle_waiting_preflight(repo_conn, approval, armed, try_num, toml)

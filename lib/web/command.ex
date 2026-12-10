@@ -856,7 +856,7 @@ defmodule BorsNG.Command do
           #
           # For a bundled patch this is the only run of the gate the approval
           # gets: "merge time" is hold time. The r+ this gate blesses may be
-          # held on the patch (`Bundles.hold_approval/3`) until the rest of
+          # held on the patch (`Bundles.hold_approval/4`) until the rest of
           # the bundle is approved. When the bundle queues, its giver must
           # still have a delegation (or be a reviewer), but the paths are not
           # compared again. See DELEGATION_INVALIDATION.md, "After approval".

@@ -30,6 +30,7 @@ defmodule BorsNG.ApprovalEndTest do
   alias BorsNG.Worker.Attemptor
   alias BorsNG.Worker.Batcher
   alias BorsNG.Worker.Batcher.Message
+  alias BorsNG.Worker.Syncer
 
   @inst 98
   @repo 28
@@ -64,6 +65,7 @@ defmodule BorsNG.ApprovalEndTest do
   @bundle_waiting_for_1 Message.generate_message({:bundle_waiting, [1]})
   @last_unapproved Message.generate_message({:bundle_last_unapproved, :awaiting_review})
   @giver_gone Message.generate_message({:approval_giver_gone, "pr_author"})
+  @base_changed Message.generate_message({:approval_base_changed, "master"})
 
   setup do
     inst = Repo.insert!(%Installation{installation_xref: @inst})
@@ -314,11 +316,12 @@ defmodule BorsNG.ApprovalEndTest do
     end)
   end
 
-  # Runs `start`, which leads the batcher to activate the bundle, and holds
-  # GitHub when the batcher asks it for #1's labels, the first call of #1's
-  # preflight in that activation: by then the batcher has read the members.
-  # Runs `meanwhile` there, then lets GitHub answer.
-  defp at_bundle_preflight(proj, start, meanwhile) do
+  # Runs `start`, and holds GitHub when the batcher asks it for #1's labels,
+  # the first call of #1's preflight: in #1's own approval, at a poll of its
+  # wait, or in the activation of its bundle by another member's approval,
+  # by when the batcher has read the members. Runs `meanwhile` there, then
+  # lets GitHub answer.
+  defp at_preflight(proj, start, meanwhile) do
     test = self()
     github = Process.whereis(BorsNG.GitHub)
 
@@ -737,7 +740,7 @@ defmodule BorsNG.ApprovalEndTest do
       {patch, second} = bundle!(proj, patch, delegate)
       hold_for_bundle(proj, patch, delegate)
 
-      at_bundle_preflight(proj, fn -> say(reviewer, "bors r+", 2) end, fn ->
+      at_preflight(proj, fn -> say(reviewer, "bors r+", 2) end, fn ->
         # What `bors d-` does before it replies.
         delegates = Delegation.delegates(patch.id)
         Permission.undelegate_patch(patch.id)
@@ -848,6 +851,40 @@ defmodule BorsNG.ApprovalEndTest do
       fire(proj, poll)
 
       assert %{reviewer: "pr_author", patch: %{commit: @h1}} = queued_link(patch)
+    end
+  end
+
+  # -- C. a change of base while the approval is written -----------------------
+
+  # An approval held for its bundle is for the pull request into the base it
+  # had. It is written under the row's lock, which a change of base takes
+  # too, and only while the row has that base.
+  describe "an r+ on #1, held for its bundle, whose base is changed while #1's preflight calls GitHub" do
+    test "given then: nothing is held, and bors says so",
+         %{proj: proj, patch: patch, author: author, reviewer: reviewer} do
+      {patch, _second} = bundle!(proj, patch, author)
+
+      at_preflight(proj, fn -> say(reviewer, "bors r+") end, fn ->
+        Syncer.sync_patch(proj.id, pr(1, base_ref: "other"))
+      end)
+
+      assert %{into_branch: "other", bundle_reviewer: nil} = Repo.get!(Patch, patch.id)
+      assert @base_changed in comments()
+      refute commented?(@bundle_waiting)
+    end
+
+    test "given before, at a poll of its wait: nothing is held, and bors says so",
+         %{proj: proj, patch: patch, author: author, reviewer: reviewer} do
+      {patch, _second} = bundle!(proj, patch, author)
+      poll = approve_and_wait(proj, patch, reviewer)
+      set_status(@h1, %{"pr-ci" => :ok})
+
+      at_preflight(proj, fn -> send(batcher(proj), poll) end, fn ->
+        Syncer.sync_patch(proj.id, pr(1, base_ref: "other"))
+      end)
+
+      assert %{into_branch: "other", bundle_reviewer: nil} = Repo.get!(Patch, patch.id)
+      assert @base_changed in comments()
     end
   end
 

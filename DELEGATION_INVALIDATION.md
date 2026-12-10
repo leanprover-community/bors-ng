@@ -231,7 +231,7 @@ they end it as `bors r-` does (see
 
 The merge-time gate runs when the `r+` is issued. The approval it lets
 through goes into a batch at once, or waits to enter one: held on the patch
-row for its bundle (`bundle_reviewer`, `Bundles.hold_approval/3`) until the
+row for its bundle (`bundle_reviewer`, `Bundles.hold_approval/4`) until the
 rest of the bundle is approved, which can take days, or waiting to be queued
 (the batcher's prerun poll, while a PR status is pending or a read has
 failed). The rule:
@@ -376,7 +376,7 @@ else:
 |---|---|---|
 | On its way to the batcher (`Batcher.reviewed/6` carries both) | Not queued | Not queued |
 | Waiting to be queued (the prerun poll, `prerun_wait/3`) | Ends the wait | Ends the wait |
-| Held for the rest of its bundle (`bundle_reviewer` on the row) | Dropped, by the push's cancel | Dropped, in the write that stores the new base (`Syncer.sync_patch/2`) |
+| Held for the rest of its bundle (`bundle_reviewer` on the row) | Dropped, by the push's cancel | Dropped, in the write that stores the new base (`Syncer.sync_patch/2`); not held if the base changed before it was written (`Bundles.hold_approval/4`, under the row's lock) |
 | In a waiting or running batch | Cancelled | Stays: the batch merges into the branch it was made for, which is the approved one |
 | In the log, for `bors retry` to repeat (`log.commit`, `log.into_branch`) | Not repeated | Not repeated |
 
