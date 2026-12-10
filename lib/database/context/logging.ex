@@ -72,13 +72,14 @@ defmodule BorsNG.Database.Context.Logging do
 
   @doc """
   The last approval (`bors r+`, `bors r=`) or withdrawal logged for the
-  patch: `{:approved, commit, base}`, with the head and the base it was
-  given for (each nil for one logged before bors recorded it), `:withdrawn`
-  for `bors r-` or for a close or a draft that ended the approval
-  (`log_approval_ended/2`), or nil if there is neither.
+  patch: `{:approved, commit, base, user_id}`, with the head and the base it
+  was given for (each nil for one logged before bors recorded it) and the id
+  of the user who gave it, who said the command (nil if the entry has
+  none); `:withdrawn` for `bors r-` or for a close or a draft that ended the
+  approval (`log_approval_ended/2`); or nil if there is neither.
   """
   @spec last_approval(Patch.t()) ::
-          {:approved, binary | nil, binary | nil} | :withdrawn | nil
+          {:approved, binary | nil, binary | nil, pos_integer | nil} | :withdrawn | nil
   def last_approval(%Patch{id: id}) do
     from(l in Log)
     |> where([l], l.patch_id == ^id)
@@ -87,8 +88,8 @@ defmodule BorsNG.Database.Context.Logging do
     |> Enum.find_value(fn
       %Log{cmd: :deactivate} -> :withdrawn
       %Log{cmd: {:approval_ended, _}} -> :withdrawn
-      %Log{cmd: :activate} = log -> {:approved, log.commit, log.into_branch}
-      %Log{cmd: {:activate_by, _}} = log -> {:approved, log.commit, log.into_branch}
+      %Log{cmd: :activate} = log -> {:approved, log.commit, log.into_branch, log.user_id}
+      %Log{cmd: {:activate_by, _}} = log -> {:approved, log.commit, log.into_branch, log.user_id}
       _ -> nil
     end)
   end

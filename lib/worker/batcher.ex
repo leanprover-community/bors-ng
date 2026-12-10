@@ -2345,6 +2345,15 @@ defmodule BorsNG.Worker.Batcher do
   #   made ready for review again), and an approval given again at another
   #   head ends it in favour of that approval's own wait. All are read from
   #   the log, and say nothing.
+  # - The approval in force is the last one logged: one given since by
+  #   another person, at the same head and for the same base, replaces the
+  #   wait's, and ends the wait in favour of its own, saying nothing. If that
+  #   person may no longer approve when the statuses come, nothing is
+  #   queued, and its wait says so (`activate_given/5`): the pull request
+  #   needs a fresh `bors r+`. Who gave each is compared only when both are
+  #   known: a wait with no giver, or an entry with no user, goes on. A
+  #   retry repeats an approval in its giver's name and is logged as a
+  #   retry, so the giver of its wait is the last approval's.
   # - A push since ends it: the approval is of the head the wait began at,
   #   and a new head needs a new approval, as a push cancels a queued patch.
   # - A change of base by a person since ends it: the approval is of the
@@ -2367,6 +2376,12 @@ defmodule BorsNG.Worker.Batcher do
     armed_base = armed.into_branch
     head = current.commit
 
+    giver =
+      case approval do
+        {_reviewer, approver_id} -> approver_id
+        :held_approval -> nil
+      end
+
     last_approval =
       if approval != :held_approval, do: Logging.last_approval(current), else: nil
 
@@ -2374,11 +2389,14 @@ defmodule BorsNG.Worker.Batcher do
       :withdrawn ->
         {:ended, :withdrawn}
 
-      {:approved, c, _} when is_binary(c) and c != armed_commit ->
+      {:approved, c, _, _} when is_binary(c) and c != armed_commit ->
         {:ended, :approved_again}
 
-      {:approved, _, b}
+      {:approved, _, b, _}
       when is_binary(b) and is_binary(armed_base) and not Patch.is_base(armed, b) ->
+        {:ended, :approved_again}
+
+      {:approved, _, _, u} when is_integer(u) and is_integer(giver) and u != giver ->
         {:ended, :approved_again}
 
       _ when head != armed_commit ->
