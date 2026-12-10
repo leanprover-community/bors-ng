@@ -241,6 +241,29 @@ defmodule BorsNG.ApprovalBaseTest do
     settle(proj)
   end
 
+  # Sends `poll` as its timer would, and returns the next poll that the
+  # batcher sets, or nil if it sets none: whether the wait goes on.
+  defp fire_and_catch(proj, poll) do
+    pid = batcher(proj)
+    :erlang.trace_pattern({:erlang, :send_after, :_}, true, [:global])
+    :erlang.trace(pid, true, [:call])
+
+    try do
+      send(pid, poll)
+      settle(proj)
+
+      receive do
+        {:trace, ^pid, :call, {:erlang, :send_after, [_, _, {:prerun_poll, _, _} = next | _]}} ->
+          next
+      after
+        200 -> nil
+      end
+    after
+      :erlang.trace(pid, false, [:call])
+      :erlang.trace_pattern({:erlang, :send_after, :_}, false, [:global])
+    end
+  end
+
   defp poll_batcher(proj) do
     Repo.update_all(Batch, set: [last_polled: 0])
     pid = batcher(proj)
@@ -468,6 +491,25 @@ defmodule BorsNG.ApprovalBaseTest do
 
       set_status(@h1, %{"pr-ci" => :ok})
       fire_poll(proj, "reviewer", armed)
+
+      assert %{reviewer: "reviewer", batch: %{into_branch: "master"}} = queued_link(patch)
+    end
+
+    # Each poll sets the next with the patch the wait began with, not the row
+    # as that poll read it: the approval was given for the base it had then.
+    test "is queued by its wait after bors itself moved the base, at a later poll",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      armed = approve_and_wait(proj, patch, reviewer)
+      bors_retargets(patch, "side", "master")
+
+      # The status is still pending: the wait goes on.
+      next = fire_and_catch(proj, {:prerun_poll, 1, {{"reviewer", nil}, armed}})
+      assert {:prerun_poll, 2, _} = next
+      assert nil == queued_link(patch)
+
+      set_status(@h1, %{"pr-ci" => :ok})
+      send(batcher(proj), next)
+      settle(proj)
 
       assert %{reviewer: "reviewer", batch: %{into_branch: "master"}} = queued_link(patch)
     end

@@ -451,11 +451,11 @@ defmodule BorsNG.Worker.Batcher do
       # Activate using the current row, not the snapshot. Its head and its
       # base as a person chose it are the exceptions: the wait is for an
       # approval of the head it began at, into the base it had then
-      # (`prerun_wait/3`).
+      # (`prerun_wait/3`), and the next poll carries the snapshot on.
       current ->
         case prerun_wait(approval, patch, current) do
           :go_on ->
-            continue_prerun(repo_conn, approval, current, try_num)
+            continue_prerun(repo_conn, approval, patch, current, try_num)
 
           {:ended, :pushed} ->
             Logger.info("Patch #{patch.id} was pushed to during its prerun wait")
@@ -2245,7 +2245,9 @@ defmodule BorsNG.Worker.Batcher do
     end
   end
 
-  defp continue_prerun(repo_conn, approval, patch, try_num) do
+  # `patch` is the row as this poll read it, and `armed` the patch the wait
+  # began with, which the next poll carries.
+  defp continue_prerun(repo_conn, approval, armed, patch, try_num) do
     case patch_preflight(repo_conn, patch) do
       # A poll armed for a member with a held approval reads the approval
       # back from the row when it fires. An r- during the wait ends the loop.
@@ -2263,7 +2265,7 @@ defmodule BorsNG.Worker.Batcher do
         activate_given(repo_conn, approval, patch, max_batch_size)
 
       {:waiting, toml} ->
-        handle_waiting_preflight(repo_conn, approval, patch, try_num, toml)
+        handle_waiting_preflight(repo_conn, approval, armed, try_num, toml)
 
       {:error, message} ->
         send_message(repo_conn, [patch], {:preflight, message})
@@ -2287,7 +2289,7 @@ defmodule BorsNG.Worker.Batcher do
   #   base ends it in favour of that approval's own wait, and says nothing.
   #   A base that bors moved for the patch's bundle ends nothing.
   #
-  # A held bundle approval is read from the row (`continue_prerun/4`), which
+  # A held bundle approval is read from the row (`continue_prerun/5`), which
   # a push, an r- or a person's change of base clears.
   #
   # A giver who may no longer approve the pull request ends the wait too,
