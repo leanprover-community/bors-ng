@@ -16,7 +16,9 @@ defmodule BorsNG.ApprovalBaseTest do
   use BorsNG.ConnCase
 
   alias BorsNG.Command
+  alias BorsNG.Database.Attempt
   alias BorsNG.Database.Batch
+  alias BorsNG.Database.Context.Permission
   alias BorsNG.Database.Installation
   alias BorsNG.Database.LinkMemberProject
   alias BorsNG.Database.LinkPatchBatch
@@ -28,8 +30,10 @@ defmodule BorsNG.ApprovalBaseTest do
   alias BorsNG.Database.Repo
   alias BorsNG.Database.User
   alias BorsNG.GitHub
+  alias BorsNG.Worker.Attemptor
   alias BorsNG.Worker.Batcher
   alias BorsNG.Worker.Batcher.Message
+  alias BorsNG.Worker.DelegationInvalidator
   alias BorsNG.WebhookController
 
   @inst 98
@@ -217,10 +221,12 @@ defmodule BorsNG.ApprovalBaseTest do
   end
 
   defp batcher(proj), do: Batcher.Registry.get(proj.id)
+  defp attemptor(proj), do: Attemptor.Registry.get(proj.id)
 
   defp settle(proj) do
     await_background_tasks()
     sync_with(batcher(proj))
+    sync_with(attemptor(proj))
     await_background_tasks()
   end
 
@@ -528,6 +534,202 @@ defmodule BorsNG.ApprovalBaseTest do
 
       assert nil == queued_link(patch)
       assert @retargeted_since in comments()
+    end
+  end
+
+  # -- a change of base that another event reports ------------------------------
+
+  @h2 "h2"
+
+  # A `pull_request` event whose pull request is into `base`, which bors has
+  # not stored: its author changed the base, and the `edited` event of that
+  # change came after this one, or never. GitHub has the pull request as the
+  # event shows it. `fields` are those of `GitHub.Pr`.
+  defp pr_event(action, base, fields) do
+    pr = struct(pr(base), fields)
+
+    update_mock(fn repo ->
+      repo
+      |> put_in([:pulls, 1], pr)
+      |> put_in([:files, @h2], %{"bors.toml" => @build_toml})
+      |> put_in(
+        [:pr_commits, 1],
+        Enum.map(
+          Enum.uniq([@h1, pr.head_sha]),
+          &%GitHub.Commit{sha: &1, author_name: "a", author_email: "e"}
+        )
+      )
+    end)
+
+    body = %{
+      "repository" => %{"id" => @repo},
+      "action" => action,
+      "pull_request" => %{
+        "number" => 1,
+        "title" => "T",
+        "body" => "B",
+        "state" => Atom.to_string(pr.state),
+        "draft" => pr.draft,
+        "base" => %{"ref" => base, "repo" => %{"id" => @repo}},
+        "head" => %{"sha" => pr.head_sha, "ref" => "feature", "repo" => %{"id" => @repo}},
+        "merged_at" => nil,
+        "mergeable" => true,
+        "user" => %{"id" => 303, "login" => "pr_author", "avatar_url" => "U"}
+      }
+    }
+
+    body =
+      if action == "edited",
+        do: Map.put(body, "changes", %{"base" => %{"ref" => %{"from" => "side"}}}),
+        else: body
+
+    webhook("pull_request", body)
+  end
+
+  # Runs `fun` while GitHub refuses the first `n` comments, and then accepts
+  # them again.
+  defp refusing_comments(n, fun) do
+    GitHub.ServerMock.put_state(Map.put(GitHub.ServerMock.get_state(), :post_comment_error, n))
+
+    try do
+      fun.()
+    after
+      GitHub.ServerMock.put_state(
+        Map.put(GitHub.ServerMock.get_state(), :post_comment_error, nil)
+      )
+    end
+  end
+
+  # Runs `fun`, and returns what it returns and whether a process started
+  # meanwhile ran the delegation invalidator on `patch`, as a push starts it.
+  defp with_invalidator(patch, fun) do
+    id = patch.id
+    pattern = {DelegationInvalidator, :invalidate_for_patch, 1}
+    :erlang.trace_pattern(pattern, true, [:global])
+    :erlang.trace(:new_processes, true, [:call])
+
+    try do
+      result = fun.()
+
+      started =
+        receive do
+          {:trace, _, :call, {DelegationInvalidator, :invalidate_for_patch, [^id]}} -> true
+        after
+          1_000 -> false
+        end
+
+      {result, started}
+    after
+      :erlang.trace(:new_processes, false, [:call])
+      :erlang.trace_pattern(pattern, false, [:global])
+    end
+  end
+
+  defp attempts(patch), do: Repo.all(Attempt.all_for_patch(patch.id, :incomplete))
+
+  defp approval_ends(patch) do
+    Log
+    |> where([l], l.patch_id == ^patch.id)
+    |> Repo.all()
+    |> Enum.map(& &1.cmd)
+    |> Enum.filter(&match?({:approval_ended, _}, &1))
+  end
+
+  @dropped_delegations WebhookController.base_changed_message("side", "master")
+
+  describe "an event other than the change of base that shows the base changed to `master`" do
+    # The pull request's author is delegated at h1; it is queued into `side`,
+    # and tried.
+    setup %{proj: proj, patch: patch, reviewer: reviewer, author: author} do
+      Permission.delegate(author, patch,
+        expires_at:
+          NaiveDateTime.utc_now()
+          |> NaiveDateTime.truncate(:second)
+          |> NaiveDateTime.add(86_400, :second),
+        delegated_at_commit: @h1
+      )
+
+      say(reviewer, "bors r+")
+      say(reviewer, "bors try")
+      settle(proj)
+      assert %{batch: %{into_branch: "side"}} = queued_link(patch)
+      assert [_] = attempts(patch)
+      :ok
+    end
+
+    test "a push, with the comment on what the change ended refused: its batch and its try are cancelled, and its delegations checked against h2",
+         %{proj: proj, patch: patch} do
+      {conn, invalidator} =
+        with_invalidator(patch, fn ->
+          refusing_comments(1, fn -> pr_event("synchronize", "master", head_sha: @h2) end)
+        end)
+
+      settle(proj)
+
+      assert 200 == conn.status
+      refute @dropped_delegations in comments()
+      assert %{commit: @h2, into_branch: "master"} = Repo.get!(Patch, patch.id)
+      assert nil == queued_link(patch)
+      assert [] == attempts(patch)
+      assert invalidator
+
+      poll_batcher(proj)
+      assert branch("side") == "sid"
+      assert branch("master") == "ini"
+    end
+
+    test "a close, with the comment on what the change ended refused: the approval ends, and its batch and its try are cancelled",
+         %{proj: proj, patch: patch} do
+      conn = refusing_comments(1, fn -> pr_event("closed", "master", state: :closed) end)
+      settle(proj)
+
+      assert 200 == conn.status
+      refute @dropped_delegations in comments()
+      assert %{open: false, into_branch: "master"} = Repo.get!(Patch, patch.id)
+      assert [{:approval_ended, :closed}] == approval_ends(patch)
+      assert nil == queued_link(patch)
+      assert [] == attempts(patch)
+    end
+
+    for refused <- [0, 1] do
+      test "a draft, with the comment on what the change ended #{if refused == 1, do: "refused", else: "posted"}: the approval ends, its batch is cancelled, and bors says so",
+           %{proj: proj, patch: patch} do
+        conn =
+          refusing_comments(unquote(refused), fn ->
+            pr_event("converted_to_draft", "master", draft: true)
+          end)
+
+        settle(proj)
+
+        assert 200 == conn.status
+        assert @dropped_delegations in comments() == (unquote(refused) == 0)
+        assert %{is_draft: true, into_branch: "master"} = Repo.get!(Patch, patch.id)
+        assert [{:approval_ended, :draft}] == approval_ends(patch)
+        assert nil == queued_link(patch)
+
+        assert "This pull request is now in draft mode. I removed this PR from the merge queue." in comments()
+      end
+    end
+
+    # A head that moved under an event that is not a push is handled as a
+    # push before bors says what the change of base ended. GitHub refuses
+    # every comment while the event is handled: the batcher's on the cancel
+    # may come before the one on the change of base.
+    test "an edit that also shows h2, with the comment on what the change ended refused: it is handled as a push",
+         %{proj: proj, patch: patch} do
+      {conn, invalidator} =
+        with_invalidator(patch, fn ->
+          refusing_comments(1_000, fn -> pr_event("edited", "master", head_sha: @h2) end)
+        end)
+
+      settle(proj)
+
+      assert 200 == conn.status
+      refute @dropped_delegations in comments()
+      assert %{commit: @h2, into_branch: "master"} = Repo.get!(Patch, patch.id)
+      assert nil == queued_link(patch)
+      assert [] == attempts(patch)
+      assert invalidator
     end
   end
 
