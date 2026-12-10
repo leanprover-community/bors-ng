@@ -1,6 +1,8 @@
 defmodule BorsNG.Worker.AttemptorTest do
   use BorsNG.Worker.TestCase
 
+  import BorsNG.WorkerCasts
+
   alias BorsNG.Worker.Attemptor
   alias BorsNG.Worker.Batcher
   alias BorsNG.Database.Attempt
@@ -85,7 +87,7 @@ defmodule BorsNG.Worker.AttemptorTest do
 
     patch = new_patch(proj, 1, nil)
     _attempt = new_attempt(patch, 0)
-    Attemptor.handle_cast({:tried, patch.id, ""}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, ""), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -115,7 +117,7 @@ defmodule BorsNG.Worker.AttemptorTest do
     })
 
     patch = new_patch(proj, 1, "N")
-    Attemptor.handle_cast({:tried, patch.id, "test"}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, "test"), proj.id)
     [status] = Repo.all(AttemptStatus)
     assert status.identifier == "continuous-integration/travis-ci/push"
   end
@@ -133,7 +135,7 @@ defmodule BorsNG.Worker.AttemptorTest do
     })
 
     patch = new_patch(proj, 1, "N")
-    Attemptor.handle_cast({:tried, patch.id, "test"}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, "test"), proj.id)
     statuses = Repo.all(AttemptStatus)
 
     assert Enum.any?(
@@ -167,7 +169,7 @@ defmodule BorsNG.Worker.AttemptorTest do
     })
 
     running_patch = new_patch(proj, 1, "N")
-    Attemptor.handle_cast({:tried, running_patch.id, ""}, proj.id)
+    Attemptor.handle_cast(tried(running_patch.id, ""), proj.id)
     assert Repo.get_by!(Attempt, patch_id: running_patch.id).state == :running
 
     # The attempt behind it in the queue, left mid-start by the interruption.
@@ -263,7 +265,7 @@ defmodule BorsNG.Worker.AttemptorTest do
     })
 
     patch = new_patch(proj, 1, "N")
-    Attemptor.handle_cast({:tried, patch.id, ""}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, ""), proj.id)
     state = GitHub.ServerMock.get_state()
     repo = state[{{:installation, 91}, 14}]
 
@@ -295,7 +297,7 @@ defmodule BorsNG.Worker.AttemptorTest do
     })
 
     patch = new_patch(proj, 1, "N")
-    Attemptor.handle_cast({:tried, patch.id, ""}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, ""), proj.id)
 
     attempt = Repo.get_by!(Attempt, patch_id: patch.id)
     assert attempt.state == :error
@@ -363,7 +365,7 @@ defmodule BorsNG.Worker.AttemptorTest do
     })
 
     patch = new_patch(proj, 1, "N")
-    Attemptor.handle_cast({:tried, patch.id, ""}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, ""), proj.id)
 
     attempt = Repo.get_by!(Attempt, patch_id: patch.id)
     assert attempt.state == :error
@@ -409,7 +411,7 @@ defmodule BorsNG.Worker.AttemptorTest do
     })
 
     patch = new_patch(proj, 1, "N")
-    Attemptor.handle_cast({:tried, patch.id, ""}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, ""), proj.id)
 
     attempt = Repo.get_by!(Attempt, patch_id: patch.id)
     assert attempt.state == :error
@@ -460,7 +462,7 @@ defmodule BorsNG.Worker.AttemptorTest do
     })
 
     patch = new_patch(proj, 1, "N")
-    Attemptor.handle_cast({:tried, patch.id, ""}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, ""), proj.id)
 
     attempt = Repo.get_by!(Attempt, patch_id: patch.id)
     assert attempt.state == :running
@@ -484,7 +486,7 @@ defmodule BorsNG.Worker.AttemptorTest do
     })
 
     patch = new_patch(proj, 1, "N")
-    Attemptor.handle_cast({:tried, patch.id, "test"}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, "test"), proj.id)
     [status] = Repo.all(AttemptStatus)
     assert status.identifier == "continuous-integration/appveyor/branch"
   end
@@ -502,7 +504,7 @@ defmodule BorsNG.Worker.AttemptorTest do
     })
 
     patch = new_patch(proj, 1, "N")
-    Attemptor.handle_cast({:tried, patch.id, "test"}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, "test"), proj.id)
     [status] = Repo.all(AttemptStatus)
     assert status.identifier == "ci/circleci"
   end
@@ -520,7 +522,7 @@ defmodule BorsNG.Worker.AttemptorTest do
     })
 
     patch = new_patch(proj, 1, "N")
-    Attemptor.handle_cast({:tried, patch.id, "test"}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, "test"), proj.id)
     [status] = Repo.all(AttemptStatus)
     assert status.identifier == "continuous-integration/codeship"
   end
@@ -538,7 +540,7 @@ defmodule BorsNG.Worker.AttemptorTest do
     })
 
     patch = new_patch(proj, 1, "N")
-    Attemptor.handle_cast({:tried, patch.id, "test"}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, "test"), proj.id)
     [status] = Repo.all(AttemptStatus)
     assert status.identifier == "continuous-integration/codeship"
   end
@@ -556,7 +558,7 @@ defmodule BorsNG.Worker.AttemptorTest do
     })
 
     patch = new_patch(proj, 1, "N")
-    Attemptor.handle_cast({:tried, patch.id, "test"}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, "test"), proj.id)
     [status] = Repo.all(AttemptStatus)
     assert status.identifier == "continuous-integration/codeship"
   end
@@ -574,7 +576,7 @@ defmodule BorsNG.Worker.AttemptorTest do
     })
 
     patch = new_patch(proj, 1, "N")
-    Attemptor.handle_cast({:tried, patch.id, "test"}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, "test"), proj.id)
     [status] = Repo.all(AttemptStatus)
     assert status.identifier == "continuous-integration/codeship"
   end
@@ -592,7 +594,7 @@ defmodule BorsNG.Worker.AttemptorTest do
     })
 
     patch = new_patch(proj, 1, "N")
-    Attemptor.handle_cast({:tried, patch.id, "test"}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, "test"), proj.id)
     [status] = Repo.all(AttemptStatus)
     assert status.identifier == "continuous-integration/semaphoreci"
   end
@@ -612,7 +614,7 @@ defmodule BorsNG.Worker.AttemptorTest do
 
     patch = new_patch(proj, 1, "N")
     commit_message = try_commit_message(patch, "try", "test")
-    Attemptor.handle_cast({:tried, patch.id, "test"}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, "test"), proj.id)
 
     assert GitHub.ServerMock.get_state() == %{
              {{:installation, 91}, 14} => %{
@@ -736,7 +738,7 @@ defmodule BorsNG.Worker.AttemptorTest do
     })
 
     patch = new_patch(proj, 1, "N")
-    Attemptor.handle_cast({:tried, patch.id, "test"}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, "test"), proj.id)
 
     attempt = Repo.get_by!(Attempt, patch_id: patch.id)
     assert attempt.state == :running
@@ -817,7 +819,7 @@ defmodule BorsNG.Worker.AttemptorTest do
       |> Repo.insert!()
 
     Logging.log_cmd(patch, reviewer, {:try, "test"})
-    Attemptor.handle_cast({:tried, patch.id, "test"}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, "test"), proj.id)
 
     commit_message =
       GitHub.ServerMock.get_state()
@@ -844,7 +846,7 @@ defmodule BorsNG.Worker.AttemptorTest do
 
     patch = new_patch(proj, 1, "N")
     commit_message = try_commit_message(patch, "try", "test")
-    Attemptor.handle_cast({:tried, patch.id, "test"}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, "test"), proj.id)
 
     assert GitHub.ServerMock.get_state() == %{
              {{:installation, 91}, 14} => %{
@@ -948,7 +950,7 @@ defmodule BorsNG.Worker.AttemptorTest do
 
     patch = new_patch(proj, 1, "N")
     commit_message = try_commit_message(patch, "try", "test")
-    Attemptor.handle_cast({:tried, patch.id, "test"}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, "test"), proj.id)
 
     assert GitHub.ServerMock.get_state() == %{
              {{:installation, 91}, 14} => %{
@@ -1080,7 +1082,7 @@ defmodule BorsNG.Worker.AttemptorTest do
       }
       |> Repo.insert!()
 
-    Attemptor.handle_cast({:tried, patch.id, "test"}, proj.id)
+    Attemptor.handle_cast(tried(patch.id, "test"), proj.id)
     state = GitHub.ServerMock.get_state()
     comments = state[{{:installation, 91}, 14}].comments[1]
 

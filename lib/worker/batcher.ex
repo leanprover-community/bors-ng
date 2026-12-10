@@ -197,25 +197,6 @@ defmodule BorsNG.Worker.Batcher do
     end
   end
 
-  # A cast from before `reviewed/4` (in flight across a deploy) names no
-  # commit, and queues the head as it is.
-  def do_handle_cast({:reviewed, patch_id, reviewer}, project_id) do
-    patch = Repo.get!(Patch, patch_id)
-    do_handle_cast({:reviewed, patch_id, reviewer, patch.commit}, project_id)
-  end
-
-  # A cast from before `reviewed/5` (in flight across a deploy) names no
-  # base, and queues the pull request into the base it has.
-  def do_handle_cast({:reviewed, patch_id, reviewer, commit}, project_id) do
-    do_handle_cast({:reviewed, patch_id, reviewer, commit, nil}, project_id)
-  end
-
-  # A cast from before `reviewed/6` (in flight across a deploy) names no
-  # giver, who is looked up by `reviewer` as a login (`approval_giver/1`).
-  def do_handle_cast({:reviewed, patch_id, reviewer, commit, base}, project_id) do
-    do_handle_cast({:reviewed, patch_id, reviewer, commit, base, nil}, project_id)
-  end
-
   def do_handle_cast({:reviewed, patch_id, reviewer, commit, base, approver_id}, _project_id) do
     case Repo.get(Patch.all(:awaiting_review), patch_id) do
       nil ->
@@ -585,9 +566,6 @@ defmodule BorsNG.Worker.Batcher do
 
   defp approval_giver({reviewer, nil}),
     do: {reviewer, Repo.get_by(BorsNG.Database.User, login: reviewer)}
-
-  # A wait set before bors told the batcher who gave an approval.
-  defp approval_giver(reviewer) when is_binary(reviewer), do: approval_giver({reviewer, nil})
 
   # Whether `giver` may approve the pull request now. An approval whose
   # giver bors cannot tell is not checked.

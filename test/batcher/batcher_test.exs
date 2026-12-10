@@ -1,6 +1,8 @@
 defmodule BorsNG.Worker.BatcherTest do
   use BorsNG.Worker.TestCase
 
+  import BorsNG.WorkerCasts
+
   alias BorsNG.Worker.Batcher
   alias BorsNG.Database.Batch
   alias BorsNG.Database.Installation
@@ -334,7 +336,7 @@ defmodule BorsNG.Worker.BatcherTest do
       |> Repo.insert!()
 
     %LinkPatchBatch{patch_id: patch.id, batch_id: batch.id} |> Repo.insert!()
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -371,7 +373,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -445,7 +447,7 @@ defmodule BorsNG.Worker.BatcherTest do
       insert_dependency(proj, false)
       patch = insert_dependent_patch(proj)
 
-      Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+      Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
       assert [_batch] = Repo.all(Batch)
       assert labels_for(2) == ["blocked"]
@@ -457,7 +459,7 @@ defmodule BorsNG.Worker.BatcherTest do
       insert_dependency(proj, true)
       patch = insert_dependent_patch(proj)
 
-      Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+      Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
       assert [comment] = comments_on_2()
       assert comment =~ "Rejected: this pull request depends on #1."
@@ -469,7 +471,7 @@ defmodule BorsNG.Worker.BatcherTest do
       put_dependency_state("Adds a lemma.")
       patch = insert_dependent_patch(proj)
 
-      Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+      Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
       assert [_batch] = Repo.all(Batch)
     end
@@ -478,7 +480,7 @@ defmodule BorsNG.Worker.BatcherTest do
       put_dependency_state("- [ ] depends on: #1", ["blocked"], %{get_pr_error: 1})
       patch = insert_dependent_patch(proj)
 
-      Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+      Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
       assert comments_on_2() == [
                ":clock1: Waiting for PR status (GitHub check) to be set, probably by CI. Bors will automatically try to run when all required PR statuses are set."
@@ -494,7 +496,7 @@ defmodule BorsNG.Worker.BatcherTest do
 
       patch = insert_dependent_patch(proj)
 
-      Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+      Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
       assert [_batch] = Repo.all(Batch)
     end
@@ -506,7 +508,7 @@ defmodule BorsNG.Worker.BatcherTest do
 
       patch = insert_dependent_patch(proj)
 
-      Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+      Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
       assert comments_on_2() == [
                ":clock1: Waiting for PR status (GitHub check) to be set, probably by CI. Bors will automatically try to run when all required PR statuses are set."
@@ -651,7 +653,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -715,7 +717,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvrr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvrr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -810,7 +812,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvrr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvrr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -916,7 +918,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvrr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvrr"), proj.id)
     state = GitHub.ServerMock.get_state()
     repo = state[{{:installation, 91}, 14}]
 
@@ -978,7 +980,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvrr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvrr"), proj.id)
     state = GitHub.ServerMock.get_state()
     repo = state[{{:installation, 91}, 14}]
 
@@ -1042,7 +1044,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvrr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvrr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1147,7 +1149,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvrr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvrr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1257,7 +1259,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvrr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvrr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1367,7 +1369,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvrr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvrr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1440,7 +1442,7 @@ defmodule BorsNG.Worker.BatcherTest do
       |> Repo.insert!()
 
     # The first arm announces the wait once.
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     waiting_comment =
       ":clock1: Waiting for PR status (GitHub check) to be set, probably by CI. Bors will automatically try to run when all required PR statuses are set."
@@ -1450,8 +1452,8 @@ defmodule BorsNG.Worker.BatcherTest do
 
     # Later iterations that are still waiting must not comment again: at one
     # poll per minute, a comment per iteration is spam.
-    Batcher.handle_info({:prerun_poll, 1, {"rvr", patch}}, proj.id)
-    Batcher.handle_info({:prerun_poll, 2, {"rvr", patch}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 1, {{"rvr", nil}, patch}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 2, {{"rvr", nil}, patch}}, proj.id)
 
     assert %{comments: %{1 => [^waiting_comment]}} =
              GitHub.ServerMock.get_state()[{{:installation, 91}, 14}]
@@ -1477,7 +1479,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1504,7 +1506,7 @@ defmodule BorsNG.Worker.BatcherTest do
       )
     )
 
-    Batcher.handle_info({:prerun_poll, 1000, {"rvr", patch}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch}}, proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1551,7 +1553,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state[{{:installation, 91}, 14}].comments[1] == [
@@ -1582,7 +1584,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state[{{:installation, 91}, 14}].comments[1] == [
@@ -1622,7 +1624,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state[{{:installation, 91}, 14}].comments[1] == [
@@ -1663,7 +1665,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state[{{:installation, 91}, 14}].comments[1] == [
@@ -1693,7 +1695,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1720,7 +1722,7 @@ defmodule BorsNG.Worker.BatcherTest do
       )
     )
 
-    Batcher.handle_info({:prerun_poll, 1000, {"rvr", patch}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch}}, proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1758,7 +1760,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1787,7 +1789,7 @@ defmodule BorsNG.Worker.BatcherTest do
       )
     )
 
-    Batcher.handle_info({:prerun_poll, 1000, {"rvr", patch}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch}}, proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1834,7 +1836,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1863,7 +1865,7 @@ defmodule BorsNG.Worker.BatcherTest do
       )
     )
 
-    Batcher.handle_info({:prerun_poll, 1000, {"rvr", patch}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch}}, proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1904,7 +1906,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1931,9 +1933,9 @@ defmodule BorsNG.Worker.BatcherTest do
       )
     )
 
-    Batcher.handle_info({:prerun_poll, 1000, {"rvr", patch}}, proj.id)
-    Batcher.handle_info({:prerun_poll, 1000, {"rvr", patch}}, proj.id)
-    Batcher.handle_info({:prerun_poll, 1000, {"rvr", patch}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch}}, proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1974,7 +1976,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -2012,7 +2014,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -2050,7 +2052,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -2094,7 +2096,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -2153,7 +2155,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -2214,7 +2216,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -2270,7 +2272,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -2332,7 +2334,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     assert GitHub.ServerMock.get_state() == %{
              {{:installation, 91}, 14} => %{
@@ -2452,7 +2454,7 @@ defmodule BorsNG.Worker.BatcherTest do
 
     # r+ : the PR is now queued (waiting), so it's "ready-to-merge" but not yet
     # building.
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     assert "ready-to-merge" in labels_for(1)
     refute "bors-staging" in labels_for(1)
 
@@ -2531,7 +2533,7 @@ defmodule BorsNG.Worker.BatcherTest do
       %Patch{project_id: proj.id, pr_xref: 1, commit: "N", into_branch: "master"}
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     Repo.get_by!(Batch, project_id: proj.id)
     |> Batch.changeset(%{last_polled: 0})
@@ -2606,7 +2608,7 @@ defmodule BorsNG.Worker.BatcherTest do
       %Patch{project_id: proj.id, pr_xref: 1, commit: "N", into_branch: "master"}
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     Repo.get_by!(Batch, project_id: proj.id)
     |> Batch.changeset(%{last_polled: 0})
@@ -2681,7 +2683,7 @@ defmodule BorsNG.Worker.BatcherTest do
       %Patch{project_id: proj.id, pr_xref: 1, commit: "N", into_branch: "master"}
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     batch = Repo.get_by!(Batch, project_id: proj.id)
     batch |> Batch.changeset(%{last_polled: 0}) |> Repo.update!()
@@ -2731,8 +2733,8 @@ defmodule BorsNG.Worker.BatcherTest do
     p2 =
       Repo.insert!(%Patch{project_id: proj.id, pr_xref: 2, commit: "O", into_branch: "master"})
 
-    Batcher.handle_cast({:reviewed, p1.id, "rvr"}, proj.id)
-    Batcher.handle_cast({:reviewed, p2.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(p1.id, "rvr"), proj.id)
+    Batcher.handle_cast(reviewed(p2.id, "rvr"), proj.id)
 
     batch = Repo.one!(from(b in Batch, where: b.project_id == ^proj.id))
     batch |> Batch.changeset(%{last_polled: 0}) |> Repo.update!()
@@ -2800,7 +2802,7 @@ defmodule BorsNG.Worker.BatcherTest do
       %Patch{project_id: proj.id, pr_xref: 1, commit: "N", into_branch: "master"}
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     batch = Repo.get_by!(Batch, project_id: proj.id)
     batch |> Batch.changeset(%{last_polled: 0}) |> Repo.update!()
@@ -2842,7 +2844,7 @@ defmodule BorsNG.Worker.BatcherTest do
       %Patch{project_id: proj.id, pr_xref: 1, commit: "N", into_branch: "master"}
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     batch = Repo.get_by!(Batch, project_id: proj.id)
     batch |> Batch.changeset(%{last_polled: 0}) |> Repo.update!()
@@ -2891,7 +2893,7 @@ defmodule BorsNG.Worker.BatcherTest do
       %Patch{project_id: proj.id, pr_xref: 1, commit: "N", into_branch: "master"}
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     batch = Repo.get_by!(Batch, project_id: proj.id)
     batch |> Batch.changeset(%{last_polled: 0}) |> Repo.update!()
@@ -2939,8 +2941,8 @@ defmodule BorsNG.Worker.BatcherTest do
     p2 =
       Repo.insert!(%Patch{project_id: proj.id, pr_xref: 2, commit: "O", into_branch: "master"})
 
-    Batcher.handle_cast({:reviewed, p1.id, "rvr"}, proj.id)
-    Batcher.handle_cast({:reviewed, p2.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(p1.id, "rvr"), proj.id)
+    Batcher.handle_cast(reviewed(p2.id, "rvr"), proj.id)
 
     batch = Repo.one!(from(b in Batch, where: b.project_id == ^proj.id))
     batch |> Batch.changeset(%{last_polled: 0}) |> Repo.update!()
@@ -2988,7 +2990,7 @@ defmodule BorsNG.Worker.BatcherTest do
         is_draft: true
       })
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     batch = Repo.one!(from(b in Batch, where: b.project_id == ^proj.id))
     batch |> Batch.changeset(%{last_polled: 0}) |> Repo.update!()
@@ -3044,7 +3046,7 @@ defmodule BorsNG.Worker.BatcherTest do
     p3 =
       Repo.insert!(%Patch{project_id: proj.id, pr_xref: 3, commit: "P", into_branch: "master"})
 
-    Enum.each([p1, p2, p3], &Batcher.handle_cast({:reviewed, &1.id, "rvr"}, proj.id))
+    Enum.each([p1, p2, p3], &Batcher.handle_cast(reviewed(&1.id, "rvr"), proj.id))
 
     batch = Repo.one!(from(b in Batch, where: b.project_id == ^proj.id))
 
@@ -3108,7 +3110,7 @@ defmodule BorsNG.Worker.BatcherTest do
     p3 =
       Repo.insert!(%Patch{project_id: proj.id, pr_xref: 3, commit: "P", into_branch: "master"})
 
-    Enum.each([p1, p2, p3], &Batcher.handle_cast({:reviewed, &1.id, "rvr"}, proj.id))
+    Enum.each([p1, p2, p3], &Batcher.handle_cast(reviewed(&1.id, "rvr"), proj.id))
 
     batch = Repo.one!(from(b in Batch, where: b.project_id == ^proj.id))
     batch |> Batch.changeset(%{last_polled: 0}) |> Repo.update!()
@@ -3182,7 +3184,7 @@ defmodule BorsNG.Worker.BatcherTest do
     p4 =
       Repo.insert!(%Patch{project_id: proj.id, pr_xref: 4, commit: "Q", into_branch: "master"})
 
-    Enum.each([p1, p2, p3, p4], &Batcher.handle_cast({:reviewed, &1.id, "rvr"}, proj.id))
+    Enum.each([p1, p2, p3, p4], &Batcher.handle_cast(reviewed(&1.id, "rvr"), proj.id))
 
     batch = Repo.one!(from(b in Batch, where: b.project_id == ^proj.id))
     batch |> Batch.changeset(%{last_polled: 0}) |> Repo.update!()
@@ -3306,7 +3308,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     assert GitHub.ServerMock.get_state() == %{
              {{:installation, 91}, 14} => %{
@@ -3625,7 +3627,7 @@ defmodule BorsNG.Worker.BatcherTest do
       %Patch{project_id: proj.id, pr_xref: 1, commit: "N", into_branch: "master"}
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     batch = Repo.get_by!(Batch, project_id: proj.id)
 
     batch
@@ -3737,7 +3739,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     assert GitHub.ServerMock.get_state() == %{
              {{:installation, 91}, 14} => %{
@@ -4066,7 +4068,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     # Force a poll so the batch leaves :waiting and attempts to stage.
     batch = Repo.get_by!(Batch, project_id: proj.id)
@@ -4137,7 +4139,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     batch = Repo.get_by!(Batch, project_id: proj.id)
     assert batch.state == :waiting
     # Polling at the same time doesn't change that.
@@ -4263,8 +4265,8 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
-    Batcher.handle_cast({:reviewed, patch2.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
+    Batcher.handle_cast(reviewed(patch2.id, "rvr"), proj.id)
 
     # Force initiate a poll to start the batch running
     batch = Repo.get_by!(Batch, project_id: proj.id)
@@ -4344,7 +4346,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     # Force initiate a poll to start the batch running
     batch = Repo.get_by!(Batch, project_id: proj.id)
@@ -4421,7 +4423,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     # Force initiate a poll to start the batch running
     batch = Repo.get_by!(Batch, project_id: proj.id)
@@ -4520,7 +4522,7 @@ defmodule BorsNG.Worker.BatcherTest do
       |> Repo.insert!()
 
     # Submit first patch
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     assert GitHub.ServerMock.get_state() == %{
              {{:installation, 91}, 14} => %{
@@ -4634,7 +4636,7 @@ defmodule BorsNG.Worker.BatcherTest do
            }
 
     # Submit the second one.
-    Batcher.handle_cast({:reviewed, patch2.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch2.id, "rvr"), proj.id)
 
     assert GitHub.ServerMock.get_state() == %{
              {{:installation, 91}, 14} => %{
@@ -4843,7 +4845,7 @@ defmodule BorsNG.Worker.BatcherTest do
       |> Repo.insert!()
 
     # Submit first patch
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     assert GitHub.ServerMock.get_state() == %{
              {{:installation, 91}, 14} => %{
@@ -4958,7 +4960,7 @@ defmodule BorsNG.Worker.BatcherTest do
 
     # Submit the second one, with a higher priority.
     Batcher.handle_cast({:set_priority, patch2.id, 101}, proj.id)
-    Batcher.handle_cast({:reviewed, patch2.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch2.id, "rvr"), proj.id)
     # Push the second one's timer, so it'll start now.
     {batch, batch2} =
       case Repo.all(Batch) do
@@ -5363,7 +5365,7 @@ defmodule BorsNG.Worker.BatcherTest do
       |> Repo.insert!()
 
     # Submit first patch
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     assert GitHub.ServerMock.get_state() == %{
              {{:installation, 91}, 14} => %{
@@ -5507,7 +5509,7 @@ defmodule BorsNG.Worker.BatcherTest do
            }
 
     # Submit the second one, without priority.
-    Batcher.handle_cast({:reviewed, patch2.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch2.id, "rvr"), proj.id)
     # Push the second one's timer, so it'll start now.
     {batch, batch2} =
       case Repo.all(Batch) do
@@ -5525,7 +5527,7 @@ defmodule BorsNG.Worker.BatcherTest do
 
     # Submit the third one, with medium priority.
     Batcher.handle_cast({:set_priority, patch3.id, 10}, proj.id)
-    Batcher.handle_cast({:reviewed, patch3.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch3.id, "rvr"), proj.id)
     # Push the third one's timer, so it'll start now.
     [batch3] =
       Repo.all(Batch)
@@ -5869,8 +5871,8 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
-    Batcher.handle_cast({:reviewed, patch2.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
+    Batcher.handle_cast(reviewed(patch2.id, "rvr"), proj.id)
 
     assert GitHub.ServerMock.get_state() == %{
              {{:installation, 91}, 14} => %{
@@ -6459,8 +6461,8 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
-    Batcher.handle_cast({:reviewed, patch2.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
+    Batcher.handle_cast(reviewed(patch2.id, "rvr"), proj.id)
 
     assert GitHub.ServerMock.get_state() == %{
              {{:installation, 91}, 14} => %{
@@ -6742,8 +6744,8 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch2.id, "rvr"}, proj.id)
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch2.id, "rvr"), proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     assert GitHub.ServerMock.get_state() == %{
              {{:installation, 91}, 14} => %{
@@ -7010,8 +7012,8 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
-    Batcher.handle_cast({:reviewed, patch2.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
+    Batcher.handle_cast(reviewed(patch2.id, "rvr"), proj.id)
 
     assert GitHub.ServerMock.get_state() == %{
              {{:installation, 91}, 14} => %{
@@ -7595,7 +7597,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     Batcher.handle_info({:poll, :once}, proj.id)
     batch = Repo.get_by!(Batch, project_id: proj.id)
     assert batch.state == :waiting
@@ -7644,7 +7646,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     Batcher.handle_info({:poll, :once}, proj.id)
     batch = Repo.get_by!(Batch, project_id: proj.id)
     assert batch.state == :waiting
@@ -7726,7 +7728,7 @@ defmodule BorsNG.Worker.BatcherTest do
     |> Repo.insert!()
 
     Batcher.handle_cast({:set_is_single, patch2.id, true}, proj.id)
-    Batcher.handle_cast({:reviewed, patch2.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch2.id, "rvr"), proj.id)
 
     projBatches = proj.id |> Batch.all_for_project() |> Repo.all()
     [patchBatch] = patch.id |> Batch.all_for_patch() |> Repo.all()
@@ -7776,7 +7778,7 @@ defmodule BorsNG.Worker.BatcherTest do
     %LinkPatchBatch{patch_id: patch.id, batch_id: batch.id}
     |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch2.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch2.id, "rvr"), proj.id)
 
     projBatches = proj.id |> Batch.all_for_project() |> Repo.all()
     [patchBatch] = patch.id |> Batch.all_for_patch() |> Repo.all()
@@ -7896,12 +7898,12 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch1.id, "rvr"}, proj.id)
-    Batcher.handle_cast({:reviewed, patch2.id, "rvr"}, proj.id)
-    Batcher.handle_cast({:reviewed, patch3.id, "rvr"}, proj.id)
-    Batcher.handle_cast({:reviewed, patch4.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch1.id, "rvr"), proj.id)
+    Batcher.handle_cast(reviewed(patch2.id, "rvr"), proj.id)
+    Batcher.handle_cast(reviewed(patch3.id, "rvr"), proj.id)
+    Batcher.handle_cast(reviewed(patch4.id, "rvr"), proj.id)
     Batcher.handle_cast({:set_is_single, patch1.id, true}, proj.id)
-    Batcher.handle_cast({:reviewed, patch1.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch1.id, "rvr"), proj.id)
 
     batch = Repo.get_by!(Batch, project_id: proj.id)
     assert batch.state == :waiting
@@ -7970,9 +7972,9 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch1.id, "rvr"}, proj.id)
-    Batcher.handle_cast({:reviewed, patch2.id, "rvr"}, proj.id)
-    Batcher.handle_cast({:reviewed, patch3.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch1.id, "rvr"), proj.id)
+    Batcher.handle_cast(reviewed(patch2.id, "rvr"), proj.id)
+    Batcher.handle_cast(reviewed(patch3.id, "rvr"), proj.id)
 
     proj_batches = proj.id |> Batch.all_for_project() |> Repo.all() |> Repo.preload(:patches)
     [patch1_batch] = patch1.id |> Batch.all_for_patch() |> Repo.all()
@@ -8047,7 +8049,7 @@ defmodule BorsNG.Worker.BatcherTest do
     |> Repo.insert!()
 
     Batcher.handle_cast({:set_priority, patch2.id, 10}, proj.id)
-    Batcher.handle_cast({:reviewed, patch2.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch2.id, "rvr"), proj.id)
 
     assert Repo.one!(
              from(b in Batch,
@@ -8100,7 +8102,7 @@ defmodule BorsNG.Worker.BatcherTest do
     %LinkPatchBatch{patch_id: patch.id, batch_id: batch.id}
     |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch2.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch2.id, "rvr"), proj.id)
     Batcher.handle_cast({:set_priority, patch2.id, 10}, nil)
 
     assert Repo.one!(
@@ -8178,7 +8180,7 @@ defmodule BorsNG.Worker.BatcherTest do
       |> Repo.insert!()
 
     # Attempt to review a closed patch
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     # Ensure no batches or links were created for this patch
     assert Repo.all(
@@ -8292,7 +8294,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     state = GitHub.ServerMock.get_state()
     comments = state[{{:installation, 91}, 14}].comments[1]
@@ -8342,7 +8344,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     assert GitHub.ServerMock.get_state() == %{
              {{:installation, 91}, 14} => %{
@@ -8494,7 +8496,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     batch = Repo.get_by!(Batch, project_id: proj.id)
     assert batch.state == :waiting
@@ -8563,7 +8565,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     batch = Repo.get_by!(Batch, project_id: proj.id)
     assert batch.state == :waiting
@@ -8642,7 +8644,7 @@ defmodule BorsNG.Worker.BatcherTest do
       }
       |> Repo.insert!()
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
 
     batch = Repo.get_by!(Batch, project_id: proj.id)
     assert batch.state == :waiting

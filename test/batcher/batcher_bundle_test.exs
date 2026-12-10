@@ -1,6 +1,8 @@
 defmodule BorsNG.Worker.BatcherBundleTest do
   use BorsNG.Worker.TestCase
 
+  import BorsNG.WorkerCasts
+
   alias BorsNG.Worker.Batcher
   alias BorsNG.Worker.Batcher.Bundles
   alias BorsNG.Database.Batch
@@ -494,7 +496,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       {_bundle, [p1, p2]} = insert_bundle(proj, [p1, p2])
       p1 |> Patch.changeset(%{stacked_on_id: p2.id}) |> Repo.update!()
 
-      Batcher.handle_cast({:reviewed, p1.id, "r1"}, proj.id)
+      Batcher.handle_cast(reviewed(p1.id, "r1"), proj.id)
 
       assert [batch] = proj.id |> Batch.all_for_project() |> Repo.all()
       assert batch.into_branch == "master"
@@ -522,7 +524,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       {_bundle, [p1, p2]} = insert_bundle(proj, [p1, p2])
       p1 |> Patch.changeset(%{stacked_on_id: p2.id}) |> Repo.update!()
 
-      Batcher.handle_cast({:reviewed, p1.id, "r1"}, proj.id)
+      Batcher.handle_cast(reviewed(p1.id, "r1"), proj.id)
 
       assert [] == proj.id |> Batch.all_for_project() |> Repo.all()
       assert Repo.get!(Patch, p1.id).bundle_reviewer == "r1"
@@ -538,7 +540,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       p1 |> Patch.changeset(%{stacked_on_id: p2.id}) |> Repo.update!()
 
       # Queue the bundle (retarget #1 to master), then pull it back out.
-      Batcher.handle_cast({:reviewed, p1.id, "r1"}, proj.id)
+      Batcher.handle_cast(reviewed(p1.id, "r1"), proj.id)
       assert Repo.get!(Patch, p1.id).into_branch == "master"
       Batcher.handle_cast({:cancel, p1.id, :requested}, proj.id)
 
@@ -564,7 +566,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       {_bundle, [p1, p2]} = insert_bundle(proj, [p1, p2])
       p1 |> Patch.changeset(%{stacked_on_id: p2.id}) |> Repo.update!()
 
-      Batcher.handle_cast({:reviewed, p1.id, "r1"}, proj.id)
+      Batcher.handle_cast(reviewed(p1.id, "r1"), proj.id)
       Batcher.handle_cast({:cancel, p1.id, :requested}, proj.id)
 
       # Someone moves the base manually before the unlink.
@@ -636,7 +638,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       p2 |> Patch.changeset(%{stacked_on_id: p1.id}) |> Repo.update!()
       p3 |> Patch.changeset(%{stacked_on_id: p2.id}) |> Repo.update!()
 
-      Batcher.handle_cast({:reviewed, p3.id, "r3"}, proj.id)
+      Batcher.handle_cast(reviewed(p3.id, "r3"), proj.id)
 
       assert [] == proj.id |> Batch.all_for_project() |> Repo.all()
       p2 = Repo.get!(Patch, p2.id)
@@ -829,7 +831,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       {_bundle, [p1, p2]} = insert_bundle(proj, [p1, p2])
       p1 |> Patch.changeset(%{stacked_on_id: p2.id}) |> Repo.update!()
 
-      Batcher.handle_cast({:reviewed, p1.id, "r1"}, proj.id)
+      Batcher.handle_cast(reviewed(p1.id, "r1"), proj.id)
 
       assert [] == proj.id |> Batch.all_for_project() |> Repo.all()
       # The approval is held. A rebase plus fresh r+ re-runs the check.
@@ -849,7 +851,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       {_bundle, [p1, p2]} = insert_bundle(proj, [p1, p2])
       p1 |> Patch.changeset(%{stacked_on_id: p2.id}) |> Repo.update!()
 
-      Batcher.handle_cast({:reviewed, p1.id, "r1"}, proj.id)
+      Batcher.handle_cast(reviewed(p1.id, "r1"), proj.id)
 
       assert [batch] = proj.id |> Batch.all_for_project() |> Repo.all()
 
@@ -1303,7 +1305,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       p2 = insert_patch(proj, 2)
       {_bundle, [p1, p2]} = insert_bundle(proj, [p1, p2])
 
-      Batcher.handle_cast({:reviewed, p1.id, "r1"}, proj.id)
+      Batcher.handle_cast(reviewed(p1.id, "r1"), proj.id)
 
       assert [] == proj.id |> Batch.all_for_project() |> Repo.all()
       assert Repo.get!(Patch, p1.id).bundle_reviewer == "r1"
@@ -1315,7 +1317,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       assert [nudge] = comments_for(2)
       assert nudge =~ "The rest of the bundle is approved"
 
-      Batcher.handle_cast({:reviewed, p2.id, "r2"}, proj.id)
+      Batcher.handle_cast(reviewed(p2.id, "r2"), proj.id)
 
       assert [batch] = proj.id |> Batch.all_for_project() |> Repo.all()
       assert batch.state == :waiting
@@ -1336,8 +1338,8 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       p2 = insert_patch(proj, 2)
       {_bundle, [p1, p2]} = insert_bundle(proj, [p1, p2])
 
-      Batcher.handle_cast({:reviewed, p1.id, "r1"}, proj.id)
-      Batcher.handle_cast({:reviewed, p2.id, "r2"}, proj.id)
+      Batcher.handle_cast(reviewed(p1.id, "r1"), proj.id)
+      Batcher.handle_cast(reviewed(p2.id, "r2"), proj.id)
 
       assert [batch] = proj.id |> Batch.all_for_project() |> Repo.all()
       assert batch.priority == 5
@@ -1349,7 +1351,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       p2 = insert_patch(proj, 2, %{bundle_reviewer: "r2"})
       {_bundle, [p1, _p2]} = insert_bundle(proj, [p1, p2])
 
-      Batcher.handle_cast({:reviewed, p1.id, "r1"}, proj.id)
+      Batcher.handle_cast(reviewed(p1.id, "r1"), proj.id)
 
       assert [batch] = proj.id |> Batch.all_for_project() |> Repo.all()
 
@@ -1395,7 +1397,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       {_bundle, [p1, p2]} = insert_bundle(proj, [p1, p2])
       p1 |> Patch.changeset(%{stacked_on_id: p2.id}) |> Repo.update!()
 
-      Batcher.handle_cast({:reviewed, p1.id, "r1"}, proj.id)
+      Batcher.handle_cast(reviewed(p1.id, "r1"), proj.id)
 
       # The bundle does not queue, but the retarget has already happened
       # (one-way: it is not undone by the hold).
@@ -1421,7 +1423,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
 
       {_bundle, [p1, _p2]} = insert_bundle(proj, [p1, p2])
 
-      Batcher.handle_cast({:reviewed, p1.id, "r1"}, proj.id)
+      Batcher.handle_cast(reviewed(p1.id, "r1"), proj.id)
 
       assert [] == proj.id |> Batch.all_for_project() |> Repo.all()
       assert Enum.any?(comments_for(2), &(&1 =~ "CI-skip marker"))
@@ -1434,7 +1436,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       p2 = insert_patch(proj, 2, %{into_branch: "develop", bundle_reviewer: "r2"})
       {_bundle, [p1, _p2]} = insert_bundle(proj, [p1, p2])
 
-      Batcher.handle_cast({:reviewed, p1.id, "r1"}, proj.id)
+      Batcher.handle_cast(reviewed(p1.id, "r1"), proj.id)
 
       assert [] == proj.id |> Batch.all_for_project() |> Repo.all()
       assert Enum.any?(comments_for(1), &(&1 =~ "must target the same base branch"))
@@ -1452,7 +1454,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       assert Repo.get!(Patch, p1.id).bundle_reviewer == nil
 
       # The other member approving still holds the bundle.
-      Batcher.handle_cast({:reviewed, p2.id, "r2"}, proj.id)
+      Batcher.handle_cast(reviewed(p2.id, "r2"), proj.id)
       assert [] == proj.id |> Batch.all_for_project() |> Repo.all()
     end
   end
@@ -1668,7 +1670,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       # must re-read the row, or the patch would queue solo.
       {_bundle, _members} = insert_bundle(proj, [stale, p2])
 
-      Batcher.handle_info({:prerun_poll, 1, {"r1", stale}}, proj.id)
+      Batcher.handle_info({:prerun_poll, 1, {{"r1", nil}, stale}}, proj.id)
 
       assert [] == proj.id |> Batch.all_for_project() |> Repo.all()
       assert Repo.get!(Patch, stale.id).bundle_reviewer == "r1"
@@ -1700,7 +1702,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       p2 = insert_patch(proj, 2)
       {_bundle, [_p1, p2]} = insert_bundle(proj, [p1, p2])
 
-      Batcher.handle_cast({:reviewed, p2.id, "r2"}, proj.id)
+      Batcher.handle_cast(reviewed(p2.id, "r2"), proj.id)
 
       assert [] == proj.id |> Batch.all_for_project() |> Repo.all()
       assert [comment] = comments_for(2)
@@ -1727,7 +1729,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       p2 = insert_patch(proj, 2, %{bundle_reviewer: "r2"})
       {_bundle, [p1, p2]} = insert_bundle(proj, [p1, p2])
 
-      Batcher.handle_cast({:reviewed, p1.id, "r1"}, proj.id)
+      Batcher.handle_cast(reviewed(p1.id, "r1"), proj.id)
       assert [_batch] = proj.id |> Batch.all_for_project() |> Repo.all()
 
       Batcher.handle_cast({:cancel, p1.id, :requested}, proj.id)
@@ -1757,7 +1759,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       p2 = insert_patch(proj, 2, %{bundle_reviewer: "r2"})
       {_bundle, [p1, p2]} = insert_bundle(proj, [p1, p2])
 
-      Batcher.handle_cast({:reviewed, p1.id, "r1"}, proj.id)
+      Batcher.handle_cast(reviewed(p1.id, "r1"), proj.id)
 
       batches = proj.id |> Batch.all_for_project() |> Repo.all()
       assert Enum.count(batches) == 2
@@ -1831,12 +1833,12 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       {_bundle, [p1, p2]} = insert_bundle(proj, [insert_patch(proj, 1), insert_patch(proj, 2)])
 
       # PR 2's own preflight passes, so it holds its approval.
-      Batcher.handle_cast({:reviewed, p2.id, "r2"}, proj.id)
+      Batcher.handle_cast(reviewed(p2.id, "r2"), proj.id)
       assert Repo.get!(Patch, p2.id).bundle_reviewer == "r2"
       refute Enum.any?(comments_for(2), &(&1 =~ "Rejected"))
 
       # The bundle preflight passes it again, and the bundle queues.
-      Batcher.handle_cast({:reviewed, p1.id, "r1"}, proj.id)
+      Batcher.handle_cast(reviewed(p1.id, "r1"), proj.id)
       assert [batch] = proj.id |> Batch.all_for_project() |> Repo.all()
 
       assert batch.id
@@ -1852,7 +1854,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       insert_patch(proj, 3)
       {_bundle, [_p1, p2]} = insert_bundle(proj, [insert_patch(proj, 1), insert_patch(proj, 2)])
 
-      Batcher.handle_cast({:reviewed, p2.id, "r2"}, proj.id)
+      Batcher.handle_cast(reviewed(p2.id, "r2"), proj.id)
 
       assert [comment] = comments_for(2)
       assert comment =~ "Rejected: this pull request depends on #3."
@@ -1870,7 +1872,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
           insert_patch(proj, 2, %{bundle_reviewer: "r2"})
         ])
 
-      Batcher.handle_cast({:reviewed, p1.id, "r1"}, proj.id)
+      Batcher.handle_cast(reviewed(p1.id, "r1"), proj.id)
 
       assert [] == proj.id |> Batch.all_for_project() |> Repo.all()
       assert [rejected] = comments_for(2)
