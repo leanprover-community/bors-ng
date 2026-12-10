@@ -221,20 +221,42 @@ defmodule BorsNG.WebhookController do
     })
   end
 
+  # The events whose handlers cancel the patch's batch, and for a push or a
+  # close its try.
+  @cancelling_actions ["synchronize", "closed", "converted_to_draft"]
+
   def do_webhook(conn, "github", "pull_request") do
     repo_xref = conn.body_params["repository"]["id"]
     project = Repo.get_by!(Project, repo_xref: repo_xref)
     pr = BorsNG.GitHub.Pr.from_json!(conn.body_params["pull_request"])
-    patch = sync_pr(project, pr, conn.body_params["action"])
+    action = conn.body_params["action"]
+    {patch, base_change} = sync_pr(project, pr, action)
 
-    do_webhook_pr(conn, %{
-      action: conn.body_params["action"],
+    event = %{
+      action: action,
       project: project,
       patch: patch,
       author: patch.author,
       pr: pr,
       is_draft: pr.draft
-    })
+    }
+
+    # A push, a close or a draft casts its cancels before bors sends
+    # anything to GitHub: the sync has stored the event's head and state, and
+    # a batch that starts meanwhile compares the head it stages with the
+    # row's. What a change of base ended is told after the handler, and also
+    # when the handler raises. For any other event it is told first, before
+    # what the event's handling replies.
+    if action in @cancelling_actions do
+      try do
+        do_webhook_pr(conn, event)
+      after
+        tell_base_changed(project, patch, base_change)
+      end
+    else
+      tell_base_changed(project, patch, base_change)
+      do_webhook_pr(conn, event)
+    end
   end
 
   def do_webhook(conn, "github", "issue_comment") do
@@ -291,7 +313,7 @@ defmodule BorsNG.WebhookController do
         comment: comment,
         pr_xref: conn.body_params["pull_request"]["number"],
         pr: pr,
-        patch: sync_pr(project, pr, nil)
+        patch: sync_pr_and_tell(project, pr)
       }
       |> Command.run()
     end
@@ -321,7 +343,7 @@ defmodule BorsNG.WebhookController do
         comment: comment,
         pr_xref: conn.body_params["pull_request"]["number"],
         pr: pr,
-        patch: sync_pr(project, pr, nil)
+        patch: sync_pr_and_tell(project, pr)
       }
       |> Command.run()
     end
@@ -422,7 +444,8 @@ defmodule BorsNG.WebhookController do
   # by itself), and the batcher's check at staging compares the live head
   # with this row, so a new head stored here goes with a push's cancel. The
   # events that cancel by themselves are left to do so, and say what they
-  # say.
+  # say. Returns the patch, and what a change of base ended, for
+  # `tell_base_changed/3`: nothing is sent to GitHub here.
   defp sync_pr(project, pr, action) do
     stored = Repo.get_by(Patch, project_id: project.id, pr_xref: pr.number)
 
@@ -447,7 +470,7 @@ defmodule BorsNG.WebhookController do
 
     patch = Syncer.sync_patch(project.id, pr)
 
-    if action not in ["synchronize", "closed", "converted_to_draft"] and
+    if action not in @cancelling_actions and
          stored != nil and stored.commit not in [nil, patch.commit] do
       Logger.warning(
         "WebhookController: PR ##{pr.number} moved from #{inspect(stored.commit)} to " <>
@@ -458,8 +481,15 @@ defmodule BorsNG.WebhookController do
     end
 
     if ended_at_old_base != [],
-      do: base_changed(project, patch, stored.into_branch, ended_at_old_base)
+      do: {patch, {stored.into_branch, ended_at_old_base}},
+      else: {patch, nil}
+  end
 
+  # Stores the pull request as a review has it, and says what a change of
+  # base ended before the review's command runs.
+  defp sync_pr_and_tell(project, pr) do
+    {patch, base_change} = sync_pr(project, pr, nil)
+    tell_base_changed(project, patch, base_change)
     patch
   end
 
@@ -468,11 +498,14 @@ defmodule BorsNG.WebhookController do
   # (`Syncer.sync_patch/2`). Say which, and take the `delegated` label off.
   # The other paths that sync a patch end them silently.
   #
-  # The event's own handling comes after this: the cancel of a push, a close
-  # or a draft, whose head and state the sync has stored, or the command of
-  # a review. A comment that GitHub refuses is logged, and the event is
-  # handled all the same.
-  defp base_changed(project, patch, old_base, ended) do
+  # A push, a close or a draft has cast its cancels before this, and the
+  # rest of its handling may come before it too. Any other event's handling
+  # comes after it: the command of a review, or of a pull request's body
+  # when it is opened. A comment that GitHub refuses is logged, and the
+  # event is handled all the same.
+  defp tell_base_changed(_project, _patch, nil), do: :ok
+
+  defp tell_base_changed(project, patch, {old_base, ended}) do
     if :delegations in ended, do: Labeler.reconcile_delegated(patch)
 
     project.repo_xref
@@ -560,7 +593,6 @@ defmodule BorsNG.WebhookController do
       |> Kernel.not()
 
     {delegation_count, _} = Permission.undelegate_patch(patch.id)
-    Labeler.reconcile_delegated(patch)
 
     # A draft ends the approval as `bors r-` does, whether it is queued,
     # waiting to be queued, or left by a failed build for `bors retry`.
@@ -568,10 +600,12 @@ defmodule BorsNG.WebhookController do
 
     # Cancel unconditionally. Even with no batch, a bundled patch may hold
     # an approval while its siblings catch up. A draft cannot keep it. If
-    # there is nothing to revoke, this is a no-op.
+    # there is nothing to revoke, this is a no-op. The cancel is cast before
+    # bors sends anything to GitHub, the label included.
     had_held_bundle_approval = patch.bundle_reviewer != nil
     batcher = Batcher.Registry.get(project.id)
     Batcher.cancel(batcher, patch.id, :draft)
+    Labeler.reconcile_delegated(patch)
 
     if had_incomplete_batch or had_held_bundle_approval or delegation_count > 0 do
       project.repo_xref

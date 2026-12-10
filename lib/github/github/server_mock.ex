@@ -812,8 +812,11 @@ defmodule BorsNG.GitHub.ServerMock do
     {{:error, :post_comment}, %{state | :post_comment_error => n - 1}}
   end
 
+  # Tests put a :refused_comments list on the repo: a comment with one of
+  # those bodies is refused, whenever it is posted.
   def do_handle_call(:post_comment, repo_conn, {number, body}, state) do
     with {:ok, repo} <- Map.fetch(state, repo_conn),
+         false <- body in Map.get(repo, :refused_comments, []),
          {:ok, comments} <- Map.fetch(repo, :comments),
          {:ok, c} <- Map.fetch(comments, number) do
       c = [body | c]

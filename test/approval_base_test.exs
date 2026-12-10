@@ -34,6 +34,7 @@ defmodule BorsNG.ApprovalBaseTest do
   alias BorsNG.Worker.Batcher
   alias BorsNG.Worker.Batcher.Message
   alias BorsNG.Worker.DelegationInvalidator
+  alias BorsNG.Worker.Labeler
   alias BorsNG.WebhookController
 
   @inst 98
@@ -692,6 +693,18 @@ defmodule BorsNG.ApprovalBaseTest do
     end
   end
 
+  # Runs `fun` while GitHub refuses each comment whose body is in `bodies`,
+  # whenever it is posted.
+  defp refusing(bodies, fun) do
+    update_mock(&Map.put(&1, :refused_comments, bodies))
+
+    try do
+      fun.()
+    after
+      update_mock(&Map.delete(&1, :refused_comments))
+    end
+  end
+
   # Runs `fun`, and returns what it returns and whether a process started
   # meanwhile ran the delegation invalidator on `patch`, as a push starts it.
   defp with_invalidator(patch, fun) do
@@ -717,6 +730,63 @@ defmodule BorsNG.ApprovalBaseTest do
     end
   end
 
+  # Runs `fun`, an event, and returns what it returns, then the calls made by
+  # the process that cast the event's cancel of the batch for `reason`, in
+  # its order: the cancels of the batch and the try, the reconcile of the
+  # `delegated` label, and every call to GitHub. Last, how many processes
+  # started meanwhile ran the delegation invalidator on `patch`.
+  defp event_calls(proj, patch, reason, fun) do
+    patterns = [
+      {Batcher, :cancel, 3},
+      {Attemptor, :cancel, 2},
+      {Labeler, :reconcile_delegated, 1},
+      {DelegationInvalidator, :invalidate_for_patch, 1},
+      {GitHub, :_, :_}
+    ]
+
+    Enum.each(patterns, &:erlang.trace_pattern(&1, true, [:global]))
+    :erlang.trace(:new_processes, true, [:call])
+
+    try do
+      result = fun.()
+      settle(proj)
+      delivered = :erlang.trace_delivered(:all)
+      assert_receive {:trace_delivered, :all, ^delivered}, 5_000
+      calls = traced_calls([])
+      id = patch.id
+
+      handler =
+        Enum.find_value(calls, fn
+          {pid, {Batcher, :cancel, [_, ^id, ^reason]}} -> pid
+          _ -> nil
+        end)
+
+      invalidated =
+        Enum.count(calls, &match?({_, {DelegationInvalidator, _, [^id]}}, &1))
+
+      {result, for({^handler, call} <- calls, do: call_name(call)), invalidated}
+    after
+      :erlang.trace(:new_processes, false, [:call])
+      Enum.each(patterns, &:erlang.trace_pattern(&1, false, [:global]))
+    end
+  end
+
+  defp traced_calls(calls) do
+    receive do
+      {:trace, pid, :call, call} -> traced_calls([{pid, call} | calls])
+    after
+      0 -> Enum.reverse(calls)
+    end
+  end
+
+  defp call_name({Batcher, :cancel, _}), do: :cancel_batch
+  defp call_name({Attemptor, :cancel, _}), do: :cancel_try
+  defp call_name({Labeler, :reconcile_delegated, _}), do: :label
+  defp call_name({GitHub, :post_comment, [_, _, body]}), do: {:comment, body}
+  defp call_name({GitHub, :post_comment!, [_, _, body]}), do: {:comment, body}
+  defp call_name({GitHub, fun, _}), do: {:github, fun}
+  defp call_name({module, fun, _}), do: {module, fun}
+
   defp attempts(patch), do: Repo.all(Attempt.all_for_patch(patch.id, :incomplete))
 
   defp approval_ends(patch) do
@@ -728,6 +798,7 @@ defmodule BorsNG.ApprovalBaseTest do
   end
 
   @dropped_delegations WebhookController.base_changed_message("side", "master")
+  @draft_message "This pull request is now in draft mode. I removed this PR from the merge queue."
 
   describe "an event other than the change of base that shows the base changed to `master`" do
     # The pull request's author is delegated at h1; it is queued into `side`,
@@ -747,7 +818,9 @@ defmodule BorsNG.ApprovalBaseTest do
          %{proj: proj, patch: patch} do
       {conn, invalidator} =
         with_invalidator(patch, fn ->
-          refusing_comments(1, fn -> pr_event("synchronize", "master", head_sha: @h2) end)
+          refusing([@dropped_delegations], fn ->
+            pr_event("synchronize", "master", head_sha: @h2)
+          end)
         end)
 
       settle(proj)
@@ -766,7 +839,9 @@ defmodule BorsNG.ApprovalBaseTest do
 
     test "a close, with the comment on what the change ended refused: the approval ends, and its batch and its try are cancelled",
          %{proj: proj, patch: patch} do
-      conn = refusing_comments(1, fn -> pr_event("closed", "master", state: :closed) end)
+      conn =
+        refusing([@dropped_delegations], fn -> pr_event("closed", "master", state: :closed) end)
+
       settle(proj)
 
       assert 200 == conn.status
@@ -777,24 +852,89 @@ defmodule BorsNG.ApprovalBaseTest do
       assert [] == attempts(patch)
     end
 
-    for refused <- [0, 1] do
-      test "a draft, with the comment on what the change ended #{if refused == 1, do: "refused", else: "posted"}: the approval ends, its batch is cancelled, and bors says so",
+    # The draft's own comment comes after its cancel, and the one on the
+    # change of base after that. A refused comment of the draft's raises,
+    # and bors still says what the change of base ended.
+    for {refused, which, status} <- [
+          {:none, "both comments posted", 200},
+          {:change, "the comment on what the change ended refused", 200},
+          {:draft, "the comment on the draft refused", 500}
+        ] do
+      test "a draft, with #{which}: the approval ends, its batch is cancelled, and bors says what it can",
            %{proj: proj, patch: patch} do
+        bodies =
+          case unquote(refused) do
+            :none -> []
+            :change -> [@dropped_delegations]
+            :draft -> [@draft_message]
+          end
+
         conn =
-          refusing_comments(unquote(refused), fn ->
-            pr_event("converted_to_draft", "master", draft: true)
-          end)
+          refusing(bodies, fn -> pr_event("converted_to_draft", "master", draft: true) end)
 
         settle(proj)
 
-        assert 200 == conn.status
-        assert @dropped_delegations in comments() == (unquote(refused) == 0)
+        assert unquote(status) == conn.status
+        assert @dropped_delegations in comments() == (unquote(refused) != :change)
+        assert @draft_message in comments() == (unquote(refused) != :draft)
         assert %{is_draft: true, into_branch: "master"} = Repo.get!(Patch, patch.id)
         assert [{:approval_ended, :draft}] == approval_ends(patch)
         assert nil == queued_link(patch)
-
-        assert "This pull request is now in draft mode. I removed this PR from the merge queue." in comments()
       end
+    end
+
+    # The batcher's cancel is cast before bors sends anything to GitHub: the
+    # row has the event's head and state from the sync on, and a batch that
+    # the batcher starts compares the head it stages with the row's.
+    test "a push casts its cancels once, before it sends anything to GitHub, and checks its delegations once",
+         %{proj: proj, patch: patch} do
+      {conn, calls, invalidated} =
+        event_calls(proj, patch, :push, fn ->
+          pr_event("synchronize", "master", head_sha: @h2)
+        end)
+
+      assert 200 == conn.status
+      assert [:cancel_batch, :cancel_try | rest] = calls
+      refute Enum.any?(rest, &(&1 in [:cancel_batch, :cancel_try]))
+      assert :label in rest
+      assert {:comment, @dropped_delegations} in rest
+      assert 1 == invalidated
+      assert nil == queued_link(patch)
+      assert [] == attempts(patch)
+    end
+
+    test "a close casts its cancels once, before it sends anything to GitHub",
+         %{proj: proj, patch: patch} do
+      {conn, calls, invalidated} =
+        event_calls(proj, patch, :closed, fn ->
+          pr_event("closed", "master", state: :closed)
+        end)
+
+      assert 200 == conn.status
+      assert [:cancel_batch, :cancel_try | rest] = calls
+      refute Enum.any?(rest, &(&1 in [:cancel_batch, :cancel_try]))
+      assert :label in rest
+      assert {:comment, @dropped_delegations} in rest
+      assert 0 == invalidated
+      assert nil == queued_link(patch)
+      assert [] == attempts(patch)
+    end
+
+    test "a draft casts its cancel once, before it sends anything to GitHub",
+         %{proj: proj, patch: patch} do
+      {conn, calls, invalidated} =
+        event_calls(proj, patch, :draft, fn ->
+          pr_event("converted_to_draft", "master", draft: true)
+        end)
+
+      assert 200 == conn.status
+      assert [:cancel_batch | rest] = calls
+      refute Enum.any?(rest, &(&1 in [:cancel_batch, :cancel_try]))
+      assert :label in rest
+      assert {:comment, @draft_message} in rest
+      assert {:comment, @dropped_delegations} in rest
+      assert 0 == invalidated
+      assert nil == queued_link(patch)
     end
 
     # A head that moved under an event that is not a push is handled as a
@@ -817,6 +957,37 @@ defmodule BorsNG.ApprovalBaseTest do
       assert [] == attempts(patch)
       assert invalidator
     end
+  end
+
+  # An edit casts no cancel: bors says what the change of base ended before
+  # the edit's own handling, which here warns a bundle whose roots no longer
+  # share a base.
+  test "an edit that changes the base of a bundle's member: bors says what the change ended, then warns the bundle",
+       %{proj: proj, patch: patch, author: author} do
+    bundle = Repo.insert!(PatchBundle.new(proj.id))
+    Repo.update!(Patch.changeset(patch, %{bundle_id: bundle.id}))
+
+    Repo.insert!(%Patch{
+      project_id: proj.id,
+      pr_xref: 2,
+      title: "T2",
+      body: "B",
+      commit: "g1",
+      into_branch: "side",
+      head_ref: "feature-2",
+      author_id: author.id,
+      open: true,
+      bundle_id: bundle.id
+    })
+
+    update_mock(&put_in(&1, [:comments, 2], []))
+    delegate!(author, patch)
+
+    retarget("side", "master")
+    settle(proj)
+
+    warning = Message.generate_message({:bundle_base_edit_mismatch, 1})
+    assert [^warning, @dropped_delegations | _] = comments()
   end
 
   describe "what names no base" do

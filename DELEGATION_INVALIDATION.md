@@ -353,9 +353,12 @@ options (see [bors.toml provenance](#borstoml-provenance)). The wipe is in
 in one transaction with the new base: a command that reads the new base finds
 no delegation, and one that read the old base is checked against the old
 base's lists. It therefore does not depend on the `edited` webhook arriving;
-the webhook path (`sync_pr/3` in `webhook_controller.ex`) adds the comment
-and reconciles the label. As a revocation it voids no approval in a batch;
-what the change of base itself does to an approval is the next section.
+the webhook path (`tell_base_changed/3` in `webhook_controller.ex`) adds the
+comment and reconciles the label. On a push, a close or a draft it does so
+after the event has cast its cancels, which bors casts before it sends
+anything to GitHub; on any other event, before the event's own handling. As
+a revocation it voids no approval in a batch; what the change of base itself
+does to an approval is the next section.
 
 `bors d+` reads the base's `bors.toml` before it delegates, and a change of
 base can land meanwhile. The sync takes the patch row's lock
