@@ -95,9 +95,13 @@ delegation is gone. Reconcile points:
 | Change of base by a person (wipes delegations) | `sync_pr/3` in `lib/web/controllers/webhook_controller.ex`, after `Syncer.sync_patch/2` ended them |
 
 Closing a PR without merging now also **wipes its delegations** (mirroring the
-convert-to-draft path), so the label comes off an abandoned PR. A PR that bors
-*merges* is left alone — its delegations expire and get swept in time, and the
-`delegated` label stays as the historical marker described above.
+convert-to-draft path), so the label comes off an abandoned PR. A PR that GitHub
+reports as *merged* is left alone — its delegations expire and get swept in time,
+and the `delegated` label stays as the historical marker described above. That is
+a merge made on GitHub, or one by bors without `use_squash_merge`. With
+`use_squash_merge`, bors pushes a squash of the PR to the base and closes the PR
+itself, so GitHub reports a close that is not a merge: its delegations are wiped
+and the label comes off, as for an abandoned PR.
 
 The expiry reconcile is the direct fix for the stranded-label complaint. The
 periodic [backstop sweep](#backstop-sweep) is the second line of defence: even a
@@ -149,7 +153,10 @@ closes, so its labels can no longer drift, and leaving them in place turns
 `ready-to-merge` / `delegated` into a (best-effort) historical record of how the
 PR merged — in particular, which merged PRs had been delegated. Failures leave
 the PR *open*, so those still reconcile their queue labels off. The asymmetry is
-deliberate: open PRs reflect live state, closed-by-merge PRs are frozen.
+deliberate: open PRs reflect live state, closed-by-merge PRs are frozen. Under
+`use_squash_merge` the record has no `delegated`: GitHub reports bors's squash
+merge as a close without a merge, which wipes the delegations and reconciles
+that label (see [`delegated`](#delegated)).
 
 ### `awaiting-requeue` (event-driven)
 
