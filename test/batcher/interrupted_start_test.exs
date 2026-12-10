@@ -17,6 +17,8 @@ defmodule BorsNG.Worker.BatcherInterruptedStartTest do
   """
   use BorsNG.Worker.TestCase
 
+  import BorsNG.WorkerCasts
+
   alias BorsNG.Worker.Batcher
   alias BorsNG.Database.Batch
   alias BorsNG.Database.Installation
@@ -66,7 +68,7 @@ defmodule BorsNG.Worker.BatcherInterruptedStartTest do
     patch =
       Repo.insert!(%Patch{project_id: proj.id, pr_xref: 1, commit: "N", into_branch: "master"})
 
-    Batcher.handle_cast({:reviewed, patch.id, "rvr"}, proj.id)
+    Batcher.handle_cast(reviewed(patch.id, "rvr"), proj.id)
     batch = Repo.get_by!(Batch, project_id: proj.id)
     assert batch.state == :waiting
 

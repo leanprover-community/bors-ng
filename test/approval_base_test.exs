@@ -233,11 +233,11 @@ defmodule BorsNG.ApprovalBaseTest do
     :exit, {:noproc, _} -> :ok
   end
 
-  # What the timer set when the wait began sends: the reviewer and the patch
-  # as the batcher had it then.
+  # What the timer set when the wait began sends: the approval (the name it
+  # is given under, and no giver) and the patch as the batcher had it then.
   defp fire_poll(proj, reviewer, armed) do
     pid = batcher(proj)
-    send(pid, {:prerun_poll, 1, {reviewer, armed}})
+    send(pid, {:prerun_poll, 1, {{reviewer, nil}, armed}})
     settle(proj)
   end
 
@@ -490,14 +490,6 @@ defmodule BorsNG.ApprovalBaseTest do
   end
 
   describe "what names no base" do
-    test "a cast in flight across a deploy queues the pull request into the base it has",
-         %{proj: proj, patch: patch} do
-      GenServer.cast(batcher(proj), {:reviewed, patch.id, "reviewer", @h1})
-      settle(proj)
-
-      assert %{reviewer: "reviewer", batch: %{into_branch: "side"}} = queued_link(patch)
-    end
-
     test "an approval logged with a head and no base is not repeated by a retry",
          %{proj: proj, patch: patch, reviewer: reviewer, member: member} do
       Repo.insert!(%Log{patch_id: patch.id, user_id: reviewer.id, cmd: :activate, commit: @h1})

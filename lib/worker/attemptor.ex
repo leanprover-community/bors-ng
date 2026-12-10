@@ -72,13 +72,6 @@ defmodule BorsNG.Worker.Attemptor do
     {:noreply, project_id}
   end
 
-  # A cast from before `tried/4` (in flight across a deploy) names no commit,
-  # and builds the head as it is.
-  def do_handle_cast({:tried, patch_id, arguments}, project_id) do
-    patch = Repo.get!(Patch, patch_id)
-    do_handle_cast({:tried, patch_id, arguments, patch.commit}, project_id)
-  end
-
   def do_handle_cast({:tried, patch_id, arguments, commit}, project_id) do
     patch = Repo.get!(Patch, patch_id)
     ^project_id = patch.project_id

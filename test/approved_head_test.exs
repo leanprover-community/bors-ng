@@ -299,11 +299,11 @@ defmodule BorsNG.ApprovedHeadTest do
     :exit, {:noproc, _} -> :ok
   end
 
-  # What the timer set when the wait began sends: the reviewer and the patch
-  # as the batcher had it then.
+  # What the timer set when the wait began sends: the approval (the name it
+  # is given under, and no giver) and the patch as the batcher had it then.
   defp fire_poll(proj, reviewer, armed, try_num \\ 1) do
     pid = batcher(proj)
-    send(pid, {:prerun_poll, try_num, {reviewer, armed}})
+    send(pid, {:prerun_poll, try_num, {{reviewer, nil}, armed}})
     settle(proj)
   end
 
@@ -639,17 +639,6 @@ defmodule BorsNG.ApprovedHeadTest do
 
       assert nil == queued_link(patch)
       assert @head_moved in comments()
-    end
-
-    test "a cast that names no head, in flight across a deploy, queues the head as it is",
-         %{proj: proj, patch: patch} do
-      put_mock(h1: @build_toml, h2: @build_toml)
-      Repo.update!(Patch.changeset(patch, %{commit: @h2}))
-
-      GenServer.cast(batcher(proj), {:reviewed, patch.id, "reviewer"})
-      settle(proj)
-
-      assert %{reviewer: "reviewer", patch: %{commit: @h2}} = queued_link(patch)
     end
 
     test "(b) the base's bors.toml cannot be read: the r+ of h2, outside the paths, is refused",
