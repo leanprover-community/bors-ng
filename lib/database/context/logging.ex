@@ -94,6 +94,52 @@ defmodule BorsNG.Database.Context.Logging do
     end)
   end
 
+  @doc """
+  Where the patch's log stands: the id of its last entry, or 0 if it has
+  none. An approval's wait carries it from when the approval was given
+  (`withdrawn_since?/2`).
+  """
+  @spec last_entry(Patch.t()) :: non_neg_integer
+  def last_entry(%Patch{id: id}) do
+    from(l in Log)
+    |> where([l], l.patch_id == ^id)
+    |> select([l], max(l.id))
+    |> Repo.one()
+    |> Kernel.||(0)
+  end
+
+  @doc """
+  Whether the approval given when the patch's log stood at `mark`
+  (`last_entry/1`) has been withdrawn since: whether the log has, after the
+  approval's own entry, a `bors r-`, or a close or a draft that ended the
+  approval (`log_approval_ended/2`), whatever is logged after that.
+
+  The approval's own entry is the first approval or retry above `mark`; a
+  retry stands for the approval it repeats. A comment's commands all run
+  before any of them is logged, so a `bors r-` on an earlier line of the
+  approval's comment is logged between `mark` and that entry, and is not
+  counted: it came before the approval.
+  """
+  @spec withdrawn_since?(Patch.t(), non_neg_integer) :: boolean
+  def withdrawn_since?(%Patch{id: id}, mark) do
+    from(l in Log)
+    |> where([l], l.patch_id == ^id and l.id > ^mark)
+    |> order_by([l], asc: l.id)
+    |> select([l], l.cmd)
+    |> Repo.all()
+    |> Enum.drop_while(&(not approval_or_retry?(&1)))
+    |> Enum.any?(&withdrawal?/1)
+  end
+
+  defp approval_or_retry?(:activate), do: true
+  defp approval_or_retry?({:activate_by, _}), do: true
+  defp approval_or_retry?(:retry), do: true
+  defp approval_or_retry?(_), do: false
+
+  defp withdrawal?(:deactivate), do: true
+  defp withdrawal?({:approval_ended, _}), do: true
+  defp withdrawal?(_), do: false
+
   # Walk the command history from most recent to oldest.
   # - Return {:activate} / {:try, _} immediately — these are replayable.
   # - Stop on :deactivate / :try_cancel — the last intent was to stop;

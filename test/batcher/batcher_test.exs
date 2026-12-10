@@ -1452,8 +1452,8 @@ defmodule BorsNG.Worker.BatcherTest do
 
     # Later iterations that are still waiting must not comment again: at one
     # poll per minute, a comment per iteration is spam.
-    Batcher.handle_info({:prerun_poll, 1, {{"rvr", nil}, patch}}, proj.id)
-    Batcher.handle_info({:prerun_poll, 2, {{"rvr", nil}, patch}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 1, {{"rvr", nil}, patch, nil}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 2, {{"rvr", nil}, patch, nil}}, proj.id)
 
     assert %{comments: %{1 => [^waiting_comment]}} =
              GitHub.ServerMock.get_state()[{{:installation, 91}, 14}]
@@ -1506,7 +1506,7 @@ defmodule BorsNG.Worker.BatcherTest do
       )
     )
 
-    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch, nil}}, proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1722,7 +1722,7 @@ defmodule BorsNG.Worker.BatcherTest do
       )
     )
 
-    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch, nil}}, proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1789,7 +1789,7 @@ defmodule BorsNG.Worker.BatcherTest do
       )
     )
 
-    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch, nil}}, proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1865,7 +1865,7 @@ defmodule BorsNG.Worker.BatcherTest do
       )
     )
 
-    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch, nil}}, proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{
@@ -1933,9 +1933,9 @@ defmodule BorsNG.Worker.BatcherTest do
       )
     )
 
-    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch}}, proj.id)
-    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch}}, proj.id)
-    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch, nil}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch, nil}}, proj.id)
+    Batcher.handle_info({:prerun_poll, 1000, {{"rvr", nil}, patch, nil}}, proj.id)
     state = GitHub.ServerMock.get_state()
 
     assert state == %{

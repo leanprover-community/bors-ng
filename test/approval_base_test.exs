@@ -255,7 +255,7 @@ defmodule BorsNG.ApprovalBaseTest do
   # is given under, and no giver) and the patch as the batcher had it then.
   defp fire_poll(proj, reviewer, armed) do
     pid = batcher(proj)
-    send(pid, {:prerun_poll, 1, {{reviewer, nil}, armed}})
+    send(pid, {:prerun_poll, 1, {{reviewer, nil}, armed, nil}})
     settle(proj)
   end
 
@@ -602,7 +602,7 @@ defmodule BorsNG.ApprovalBaseTest do
       bors_retargets(patch, "side", "master")
 
       # The status is still pending: the wait goes on.
-      next = fire_and_catch(proj, {:prerun_poll, 1, {{"reviewer", nil}, armed}})
+      next = fire_and_catch(proj, {:prerun_poll, 1, {{"reviewer", nil}, armed, nil}})
       assert {:prerun_poll, 2, _} = next
       assert nil == queued_link(patch)
 

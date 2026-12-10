@@ -1670,7 +1670,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       # must re-read the row, or the patch would queue solo.
       {_bundle, _members} = insert_bundle(proj, [stale, p2])
 
-      Batcher.handle_info({:prerun_poll, 1, {{"r1", nil}, stale}}, proj.id)
+      Batcher.handle_info({:prerun_poll, 1, {{"r1", nil}, stale, nil}}, proj.id)
 
       assert [] == proj.id |> Batch.all_for_project() |> Repo.all()
       assert Repo.get!(Patch, stale.id).bundle_reviewer == "r1"
@@ -1690,7 +1690,7 @@ defmodule BorsNG.Worker.BatcherBundleTest do
       Batcher.handle_cast({:cancel, p1.id, :requested}, proj.id)
       assert Repo.get!(Patch, p1.id).bundle_reviewer == nil
 
-      Batcher.handle_info({:prerun_poll, 1, {:held_approval, p1}}, proj.id)
+      Batcher.handle_info({:prerun_poll, 1, {:held_approval, p1, nil}}, proj.id)
 
       assert [] == proj.id |> Batch.all_for_project() |> Repo.all()
       assert Repo.get!(Patch, p1.id).bundle_reviewer == nil

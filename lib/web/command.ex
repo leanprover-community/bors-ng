@@ -1180,7 +1180,10 @@ defmodule BorsNG.Command do
   # The head and the base this command saw, which a delegate's gate checked
   # and the log records: a push or a change of base since then leaves the
   # patch unqueued rather than queue what nobody approved. And who gave the
-  # approval, whose standing it needs until it enters a batch.
+  # approval, whose standing it needs until it enters a batch. And where the
+  # patch's log stands, before this comment's entries: a wait to queue the
+  # approval ends when a `bors r-`, a close or a draft is logged after the
+  # approval.
   def run(c, {:activate_by, username}) do
     batcher = Batcher.Registry.get(c.project.id)
 
@@ -1190,7 +1193,8 @@ defmodule BorsNG.Command do
       username,
       c.patch.commit,
       c.patch.into_branch,
-      c.commenter.id
+      c.commenter.id,
+      Logging.last_entry(c.patch)
     )
   end
 

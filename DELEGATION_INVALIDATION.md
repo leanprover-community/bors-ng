@@ -154,7 +154,7 @@ before the delegation permission is honored.
 
 It only ever needs to validate `patch.commit` as the command read it, because
 the batcher queues and merges nothing else. The approval reaches the batcher
-with that head (`Batcher.reviewed/6`), and a patch pushed to while the gate
+with that head (`Batcher.reviewed/7`), and a patch pushed to while the gate
 called GitHub is not queued: the push's cancel finds nothing to cancel, so the
 batcher compares the heads itself. At staging (`lib/worker/batcher.ex`) it
 fetches the live PR and treats `pr.head_sha != patch.commit` as a `:race`,
@@ -270,7 +270,7 @@ failed). The rule:
   authorized it then expires or is removed with `bors delegate-`, it still
   counts: the batch stays queued, and nothing re-validates delegation state.
 
-The giver is recorded with the approval: `Batcher.reviewed/6` carries the
+The giver is recorded with the approval: `Batcher.reviewed/7` carries the
 user who gave it, as does the wait, and a held approval keeps it in
 `bundle_approver_id`. It is not read from the name the approval is given
 under, which `bors r=` sets to other names, so a delegate's `bors r=someone`
@@ -279,7 +279,7 @@ is matched by that name as a login; one whose name is no user's login is not
 checked.
 
 While bors waits for the statuses, the approval in force is the last one
-logged, and a wait that is not that approval's ends (`prerun_wait/3`). So a
+logged, and a wait that is not that approval's ends (`prerun_wait/4`). So a
 second person's approval of the same head into the same base replaces the
 first: the first's wait ends, saying nothing, and the second's goes on. If
 that second person may no longer approve when the statuses come, nothing is
@@ -288,6 +288,20 @@ records who said each command, who is the approval's giver: `bors r=` is
 logged under the person who said it, and a retry repeats an approval in its
 giver's name and is logged as a retry, which the wait passes over. A wait
 with no giver, or an approval logged with no user, is not compared.
+
+A `bors r-`, a close or a draft ends every wait whose approval was given
+before it, whatever is logged after it. `Batcher.reviewed/7` carries where
+the patch's log stood when the approval was given (`Logging.last_entry/1`),
+the wait keeps it, and the wait's next poll ends it, saying nothing, if the
+log has a withdrawal after the approval's own entry
+(`Logging.withdrawn_since?/2`). So after `bors r-`, an approval given again
+is queued, or waits, on its own, and the earlier wait ends at its next poll;
+one that bors refuses, for a label, a failed status or anything else, leaves
+nothing to queue. A `bors r-` on an earlier line of the comment that gives
+the approval comes before it, and ends only the waits before that comment.
+A retry's wait has the log as the retry found it, and the retry's entry
+stands for the approval it repeats. A wait that nobody withdrew goes on,
+also when a later `bors r+` of its giver is refused: that approval stands.
 
 The head and the base are bound already (see
 [An approval is for a head and a base](#an-approval-is-for-a-head-and-a-base)),
@@ -411,8 +425,8 @@ else:
 
 | Where the approval is | A push | A change of base by a person |
 |---|---|---|
-| On its way to the batcher (`Batcher.reviewed/6` carries both) | Not queued | Not queued |
-| Waiting to be queued (the prerun poll, `prerun_wait/3`) | Ends the wait | Ends the wait |
+| On its way to the batcher (`Batcher.reviewed/7` carries both) | Not queued | Not queued |
+| Waiting to be queued (the prerun poll, `prerun_wait/4`) | Ends the wait | Ends the wait |
 | Held for the rest of its bundle (`bundle_reviewer` on the row) | Dropped, by the push's cancel | Dropped, in the write that stores the new base (`Syncer.sync_patch/2`); not held if the base changed before it was written (`Bundles.hold_approval/4`, under the row's lock) |
 | In a waiting or running batch | Cancelled | Stays: the batch merges into the branch it was made for, which is the approved one |
 | In the log, for `bors retry` to repeat (`log.commit`, `log.into_branch`) | Not repeated | Not repeated |

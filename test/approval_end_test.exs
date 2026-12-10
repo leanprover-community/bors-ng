@@ -50,6 +50,13 @@ defmodule BorsNG.ApprovalEndTest do
   pr_status = ["pr-ci"]
   """
 
+  # The same, with a label that keeps the pull request out of the queue.
+  @blocking_toml ~s"""
+  status = ["ci"]
+  pr_status = ["pr-ci"]
+  block_labels = ["blocked"]
+  """
+
   @build_toml ~s/status = ["ci"]\n/
 
   # Pull request #1 is at h1, delegated at h0; #2 is at g1.
@@ -60,6 +67,8 @@ defmodule BorsNG.ApprovalEndTest do
 
   @waiting Message.generate_message({:preflight, :waiting})
   @duplicate Message.generate_message({:preflight, :duplicate})
+  @blocked Message.generate_message({:preflight, :blocked_labels})
+  @failed_status Message.generate_message({:preflight, :pr_status})
   @closed_since Message.generate_message(
                   {:nothing_to_retry, {:approval_ended, :closed}, nil, :approval}
                 )
@@ -170,6 +179,7 @@ defmodule BorsNG.ApprovalEndTest do
   end
 
   defp set_status(commit, statuses), do: update_mock(&put_in(&1, [:statuses, commit], statuses))
+  defp set_labels(labels), do: update_mock(&put_in(&1, [:labels, 1], labels))
 
   defp mock, do: Map.fetch!(GitHub.ServerMock.get_state(), @conn)
   defp branch(name), do: mock().branches[name]
@@ -961,7 +971,7 @@ defmodule BorsNG.ApprovalEndTest do
       # #1's statuses are not set: the bundle waits for them.
       update_mock(&put_in(&1, [:files, @h1, "bors.toml"], @waiting_toml))
       poll = poll_set(proj, fn -> say(reviewer, "bors r+", 2) && settle(proj) end)
-      assert {:prerun_poll, 1, {:held_approval, _}} = poll
+      assert {:prerun_poll, 1, {:held_approval, _, nil}} = poll
       assert nil == queued_link(second)
 
       expire_delegations()
@@ -1097,6 +1107,141 @@ defmodule BorsNG.ApprovalEndTest do
       assert %{reviewer: "reviewer"} = queued_link(patch)
       assert @duplicate in comments()
     end
+
+    # The later approval is refused, and the first stands.
+    test "by the same giver, refused for a label that then goes: the first wait queues it",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      first = approve_and_wait(proj, patch, reviewer, h1: @blocking_toml)
+
+      set_labels(["blocked"])
+      assert nil == poll_set(proj, fn -> say(reviewer, "bors r+") && settle(proj) end)
+      assert @blocked in comments()
+      set_labels([])
+
+      set_status(@h1, %{"pr-ci" => :ok})
+      said = comments()
+      assert nil == fire(proj, first)
+      assert %{reviewer: "reviewer"} = queued_link(patch)
+      assert said == comments()
+    end
+  end
+
+  # A `bors r-`, a close or a draft ends every wait whose approval was given
+  # before it, whatever is logged after it.
+  describe "a wait to queue an approval, then `bors r-`, and the approval given again at the same head and base" do
+    test "refused for a label that then goes: the wait ends at its next poll, and nothing is queued",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      first = approve_and_wait(proj, patch, reviewer, h1: @blocking_toml)
+      say(reviewer, "bors r-")
+      settle(proj)
+
+      set_labels(["blocked"])
+      assert nil == poll_set(proj, fn -> say(reviewer, "bors r+") && settle(proj) end)
+      assert @blocked in comments()
+      set_labels([])
+
+      said = comments()
+      assert nil == fire(proj, first)
+      set_status(@h1, %{"pr-ci" => :ok})
+
+      assert nil == queued_link(patch)
+      assert said == comments()
+    end
+
+    test "refused for a failed status that then passes: the wait ends at its next poll, and nothing is queued",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      first = approve_and_wait(proj, patch, reviewer, h1: @blocking_toml)
+      say(reviewer, "bors r-")
+      settle(proj)
+
+      set_status(@h1, %{"pr-ci" => :error})
+      assert nil == poll_set(proj, fn -> say(reviewer, "bors r+") && settle(proj) end)
+      assert @failed_status in comments()
+      set_status(@h1, %{"pr-ci" => :ok})
+
+      said = comments()
+      assert nil == fire(proj, first)
+      assert nil == queued_link(patch)
+      assert said == comments()
+    end
+
+    test "which waits too: the first wait ends, saying nothing, and the second queues it",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      first = approve_and_wait(proj, patch, reviewer)
+      say(reviewer, "bors r-")
+      settle(proj)
+
+      later = poll_set(proj, fn -> say(reviewer, "bors r+") && settle(proj) end)
+      assert {:prerun_poll, 1, _} = later
+
+      set_status(@h1, %{"pr-ci" => :ok})
+      said = comments()
+      assert nil == fire(proj, first)
+      assert nil == queued_link(patch)
+      assert said == comments()
+
+      assert nil == fire(proj, later)
+      assert %{reviewer: "reviewer"} = queued_link(patch)
+      refute @duplicate in comments()
+    end
+
+    # The comment's commands run in order: its approval is given after its
+    # withdrawal.
+    test "in one comment with the `bors r-`, which waits: the first wait ends, and the second queues it",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      first = approve_and_wait(proj, patch, reviewer)
+
+      later = poll_set(proj, fn -> say(reviewer, "bors r-\nbors r+") && settle(proj) end)
+      assert {:prerun_poll, 1, _} = later
+
+      set_status(@h1, %{"pr-ci" => :ok})
+      assert nil == fire(proj, first)
+      assert nil == queued_link(patch)
+
+      assert nil == fire(proj, later)
+      assert %{reviewer: "reviewer"} = queued_link(patch)
+      refute @duplicate in comments()
+    end
+  end
+
+  describe "a wait to queue an approval, ended since" do
+    test "by a draft, then ready for review, then the approval given again and refused for a label that then goes: the wait ends at its next poll, and nothing is queued",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      first = approve_and_wait(proj, patch, reviewer, h1: @blocking_toml)
+      pr_event("converted_to_draft", draft: true)
+      settle(proj)
+      pr_event("ready_for_review")
+      settle(proj)
+
+      set_labels(["blocked"])
+      assert nil == poll_set(proj, fn -> say(reviewer, "bors r+") && settle(proj) end)
+      assert @blocked in comments()
+      set_labels([])
+
+      set_status(@h1, %{"pr-ci" => :ok})
+      said = comments()
+      assert nil == fire(proj, first)
+      assert nil == queued_link(patch)
+      assert said == comments()
+    end
+
+    # The retry repeats an approval that nothing withdrew before it.
+    test "by `bors r-`, the wait of a member's retry of a reviewer's approval: it ends, and nothing is queued",
+         %{proj: proj, patch: patch, reviewer: reviewer, member: member} do
+      approve_and_fail(proj, patch, reviewer)
+      update_mock(&put_in(&1, [:files, @h1, "bors.toml"], @waiting_toml))
+
+      poll = poll_set(proj, fn -> say(member, "bors retry") && settle(proj) end)
+      assert {:prerun_poll, 1, _} = poll
+      say(reviewer, "bors r-")
+      settle(proj)
+
+      set_status(@h1, %{"pr-ci" => :ok})
+      said = comments()
+      assert nil == fire(proj, poll)
+      assert nil == queued_link(patch)
+      assert said == comments()
+    end
   end
 
   describe "a wait whose giver is the last approval's" do
@@ -1108,7 +1253,7 @@ defmodule BorsNG.ApprovalEndTest do
       update_mock(&put_in(&1, [:files, @h1, "bors.toml"], @waiting_toml))
 
       poll = poll_set(proj, fn -> say(member, "bors retry") && settle(proj) end)
-      assert {:prerun_poll, 1, {{"reviewer", giver}, _}} = poll
+      assert {:prerun_poll, 1, {{"reviewer", giver}, _, _}} = poll
       assert giver == reviewer.id
 
       set_status(@h1, %{"pr-ci" => :ok})
@@ -1122,7 +1267,7 @@ defmodule BorsNG.ApprovalEndTest do
          %{proj: proj, patch: patch, reviewer: reviewer} do
       put_mock(h1: @waiting_toml)
       poll = poll_set(proj, fn -> say(reviewer, "bors r=other") && settle(proj) end)
-      assert {:prerun_poll, 1, {{"other", giver}, _}} = poll
+      assert {:prerun_poll, 1, {{"other", giver}, _, _}} = poll
       assert giver == reviewer.id
 
       set_status(@h1, %{"pr-ci" => :ok})
