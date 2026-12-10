@@ -34,13 +34,16 @@ defmodule BorsNG.Worker.Attemptor do
   end
 
   @doc """
-  Starts a try of the pull request at `commit`, the head the `bors try` was
-  given at (and, for a delegate, checked against the delegation's paths). A
-  push since then leaves the try unstarted: a try builds only the head it
-  was asked for, which a delegate's check saw.
+  Starts a try of the pull request at `commit` into `base`, the head and the
+  base it had when `bors try` was asked (and, for a delegate, checked
+  against the delegation's paths in that base's `bors.toml`). A push since
+  then, or a change of base by a person, leaves the try unstarted: a try
+  builds only the head it was asked for, into the base it was asked for,
+  which a delegate's check saw. A base that bors moved for the patch's
+  bundle ends nothing (`Patch.base?/2`).
   """
-  def tried(pid, patch_id, arguments, commit) when is_integer(patch_id) do
-    GenServer.cast(pid, {:tried, patch_id, arguments, commit})
+  def tried(pid, patch_id, arguments, commit, base) when is_integer(patch_id) do
+    GenServer.cast(pid, {:tried, patch_id, arguments, commit, base})
   end
 
   def cancel(pid, patch_id) when is_integer(patch_id) do
@@ -72,7 +75,7 @@ defmodule BorsNG.Worker.Attemptor do
     {:noreply, project_id}
   end
 
-  def do_handle_cast({:tried, patch_id, arguments, commit}, project_id) do
+  def do_handle_cast({:tried, patch_id, arguments, commit, base}, project_id) do
     patch = Repo.get!(Patch, patch_id)
     ^project_id = patch.project_id
     project = Repo.get!(Project, project_id)
@@ -88,6 +91,13 @@ defmodule BorsNG.Worker.Attemptor do
             project
             |> get_repo_conn()
             |> send_message(patch, :try_head_moved)
+
+          # The attempt is built into the base this `patch` has, so the base
+          # checked here is the base it is built into.
+          is_binary(base) and not Patch.base?(patch, base) ->
+            project
+            |> get_repo_conn()
+            |> send_message(patch, {:try_base_changed, base})
 
           Patch.ci_skip?(patch) ->
             project

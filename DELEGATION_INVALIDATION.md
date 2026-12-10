@@ -197,8 +197,11 @@ A delegation makes its holder a member of the pull request, and a member may
 that an approval meets: before a `bors try` from someone whose standing comes
 only from a delegation (not a project member or reviewer), `verify_for_try/2`
 runs the merge-time check against `patch.commit`, with the same revocation
-and the same fail-closed refusal. The attemptor then builds only that commit:
-if the head has moved by the time it starts the try, it does not start it.
+and the same fail-closed refusal. The check reads the delegation's paths in
+the `bors.toml` of the base the command saw. The attemptor then builds only
+that commit, into that base: if the head has moved, or a person has changed
+the base, by the time it takes the try, it does not start it, and says so.
+A base that bors moved for the patch's bundle ends nothing.
 
 ### `bors retry`
 

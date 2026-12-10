@@ -1273,10 +1273,11 @@ defmodule BorsNG.Command do
       |> GitHub.post_comment!(c.pr_xref, body)
     end
 
-    # The head this command saw, which the gate checked: a push since then
-    # leaves the try unstarted rather than building what nobody checked.
+    # The head and the base this command saw, which the gate checked: a push
+    # or a change of base since then leaves the try unstarted rather than
+    # building what nobody checked.
     attemptor = Attemptor.Registry.get(c.project.id)
-    Attemptor.tried(attemptor, c.patch.id, arguments, c.patch.commit)
+    Attemptor.tried(attemptor, c.patch.id, arguments, c.patch.commit, c.patch.into_branch)
   end
 
   def run(c, :try_cancel) do

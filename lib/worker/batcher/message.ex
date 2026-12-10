@@ -221,6 +221,11 @@ defmodule BorsNG.Worker.Batcher.Message do
     "Not started: this pull request was pushed to after `bors try` was asked, so bors did not build the new commits. Run `bors try` again to build them."
   end
 
+  # A try is for the pull request into the base it had when it was asked.
+  def generate_message({:try_base_changed, asked_into}) do
+    "Not started: this pull request's base was changed after `bors try` was asked, and the try was for the pull request into `#{asked_into}`. Run `bors try` again to try it into its new base."
+  end
+
   # `bors retry` replays an approval only at the head it was given at.
   def generate_message({:retry_refused, :pushed_since, approved_at}) do
     ":-1: bors did not run `bors retry`: the approval it would repeat was given at #{approved_at}, and this pull request has been pushed to since. Approve the new commits with `bors r+`."

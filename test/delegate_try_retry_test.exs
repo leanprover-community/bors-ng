@@ -399,6 +399,56 @@ defmodule BorsNG.DelegateTryRetryTest do
       assert commented?("Not started: this pull request was pushed to")
     end
 
+    # The gate read the delegation against the `bors.toml` of the base the
+    # comment saw. A change of base that lands while it asks GitHub must not
+    # get the try built into a base whose configuration it did not read.
+    test "is not started when the base changed after the check",
+         %{proj: proj, patch: patch, author: delegate} do
+      delegate!(delegate, patch)
+      update_mock(&put_in(&1, [:branches, "other"], "oth"))
+      seen = patch
+      Repo.update!(Patch.changeset(patch, %{into_branch: "other"}))
+
+      Command.run(%Command{
+        project: proj,
+        commenter: delegate,
+        comment: "bors try",
+        pr_xref: 1,
+        patch: seen,
+        is_draft: false
+      })
+
+      settle(proj)
+
+      assert [] == attempts(patch)
+      assert branch("trying") == ""
+      assert commented?(Message.generate_message({:try_base_changed, "master"}))
+    end
+
+    # bors moves a stacked bundle's member to the bundle's target when it
+    # queues the bundle, and keeps the base it moved it from.
+    test "is started when bors itself moved the base after the check",
+         %{proj: proj, patch: patch, author: delegate} do
+      delegate!(delegate, patch)
+      update_mock(&put_in(&1, [:branches, "other"], "oth"))
+      seen = patch
+      Repo.update!(Patch.changeset(patch, %{into_branch: "other", retargeted_from: "master"}))
+
+      Command.run(%Command{
+        project: proj,
+        commenter: delegate,
+        comment: "bors try",
+        pr_xref: 1,
+        patch: seen,
+        is_draft: false
+      })
+
+      settle(proj)
+
+      assert [%Attempt{state: :running, into_branch: "other"}] = attempts(patch)
+      assert branch("trying") == "oth" <> @h1
+    end
+
     test "a project member's try is not gated",
          %{proj: proj, patch: patch, author: delegate, member: member} do
       delegate!(delegate, patch)
@@ -587,7 +637,8 @@ defmodule BorsNG.DelegateTryRetryTest do
     for msg <- [
           @pushed_since,
           Message.generate_message({:retry_refused, :head_unknown}),
-          Message.generate_message(:try_head_moved)
+          Message.generate_message(:try_head_moved),
+          Message.generate_message({:try_base_changed, "master"})
         ] do
       assert [] == Command.parse(msg), msg
     end
