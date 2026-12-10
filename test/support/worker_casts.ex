@@ -1,7 +1,7 @@
 defmodule BorsNG.WorkerCasts do
   @moduledoc """
   The casts that `BorsNG.Worker.Batcher.reviewed/6` and
-  `BorsNG.Worker.Attemptor.tried/4` send, for a test that hands one to a
+  `BorsNG.Worker.Attemptor.tried/5` send, for a test that hands one to a
   worker itself.
 
   Each is built from the patch's row as it is when the test calls it: the
@@ -18,8 +18,9 @@ defmodule BorsNG.WorkerCasts do
     {:reviewed, patch_id, reviewer, patch.commit, patch.into_branch, nil}
   end
 
-  @doc "`{:tried, …}` for a try of the patch at the head its row has."
+  @doc "`{:tried, …}` for a try of the patch at the head and into the base its row has."
   def tried(patch_id, arguments) do
-    {:tried, patch_id, arguments, Repo.get!(Patch, patch_id).commit}
+    patch = Repo.get!(Patch, patch_id)
+    {:tried, patch_id, arguments, patch.commit, patch.into_branch}
   end
 end
