@@ -15,7 +15,11 @@ defmodule BorsNG.Database.Attempt do
   schema "attempts" do
     belongs_to(:patch, Patch)
     field(:into_branch, :string)
+    # The merge commit on the trying branch, set when the attempt starts.
     field(:commit, :string)
+    # The pull request's head when the try was asked, which is the head it
+    # builds. Nil for an attempt made before bors recorded it.
+    field(:patch_commit, :string)
     field(:state, AttemptState)
     field(:last_polled, :integer)
     field(:timeout_at, :integer)
@@ -23,6 +27,10 @@ defmodule BorsNG.Database.Attempt do
     timestamps()
   end
 
+  @doc """
+  A try of `patch` at the head and into the base it has: the try builds that
+  head into that base.
+  """
   @spec new(Patch.t(), String.t()) :: t
   def new(%Patch{} = patch, arguments) do
     %Attempt{
@@ -30,6 +38,7 @@ defmodule BorsNG.Database.Attempt do
       patch: patch,
       into_branch: patch.into_branch,
       commit: nil,
+      patch_commit: patch.commit,
       state: 0,
       arguments: arguments,
       last_polled: DateTime.to_unix(DateTime.utc_now(), :second)

@@ -1090,4 +1090,88 @@ defmodule BorsNG.Worker.AttemptorTest do
              "## try\n\nThis PR's title or body contains the CI-skip marker `[ci skip][skip ci][skip netlify]`, so CI won't run and the bors build would time out. Remove the marker before running bors."
            ]
   end
+
+  # -- a waiting try builds the head it was asked for ----------------------------
+
+  # Three pull requests, at N, O and P. The first's try runs; the other two
+  # wait behind it, in the order they were asked.
+  defp three_tries(proj) do
+    GitHub.ServerMock.put_state(%{
+      {{:installation, 91}, 14} => %{
+        branches: %{"master" => "ini", "trying" => "", "trying.tmp" => ""},
+        commits: %{},
+        comments: %{1 => [], 2 => [], 3 => []},
+        pr_commits: %{1 => [], 2 => [], 3 => []},
+        statuses: %{},
+        files: %{"trying.tmp" => %{"bors.toml" => ~s/status = [ "ci" ]/}}
+      }
+    })
+
+    patches = for {xref, head} <- [{1, "N"}, {2, "O"}, {3, "P"}], do: new_patch(proj, xref, head)
+    Enum.each(patches, &Attemptor.handle_cast(tried(&1.id, ""), proj.id))
+    assert [:running, :waiting, :waiting] == Enum.map(patches, &attempt_state/1)
+    patches
+  end
+
+  defp attempt_state(patch), do: Repo.get_by!(Attempt, patch_id: patch.id).state
+
+  # CI passes the running try's build, whose commit on `trying` is `commit`:
+  # the callback that completes it starts the next waiting try.
+  defp pass_build(proj, commit) do
+    Attemptor.handle_cast({:status, {commit, "ci", :ok, nil}}, proj.id)
+    GitHub.ServerMock.get_state()[{{:installation, 91}, 14}]
+  end
+
+  # A push's cancel is a cast, and one cast while the attemptor completes a
+  # try is handled after the callback that starts the next waiting try: the
+  # row has the new head, and the waiting try has not been cancelled.
+  test "a waiting try whose pull request has another head when it starts is not built, and the next waiting try is",
+       %{proj: proj} do
+    [_first, second, third] = three_tries(proj)
+    Repo.update!(Patch.changeset(second, %{commit: "O2"}))
+
+    repo = pass_build(proj, "iniN")
+
+    refute Map.has_key?(repo.commits, "iniO2")
+    assert :canceled == attempt_state(second)
+
+    assert ["## try\n\n" <> Batcher.Message.generate_message(:try_head_moved)] ==
+             repo.comments[2]
+
+    assert :running == attempt_state(third)
+    assert repo.branches["trying"] == "iniP"
+
+    # The push's cancel then finds nothing to cancel.
+    Attemptor.handle_cast({:cancel, second.id}, proj.id)
+    assert :canceled == attempt_state(second)
+    assert :running == attempt_state(third)
+  end
+
+  test "a waiting try whose pull request has the same head when it starts is built from that head",
+       %{proj: proj} do
+    [_first, second, third] = three_tries(proj)
+
+    repo = pass_build(proj, "iniN")
+
+    assert :running == attempt_state(second)
+    assert repo.branches["trying"] == "iniO"
+    assert %{parents: ["ini", "O"]} = repo.commits["iniO"]
+    assert :waiting == attempt_state(third)
+    assert [] == repo.comments[2]
+  end
+
+  # An attempt made before bors recorded the head a try was asked for starts
+  # as it did then, from the head its pull request has.
+  test "a waiting try with no recorded head is built from the head its pull request has",
+       %{proj: proj} do
+    [_first, second, third] = three_tries(proj)
+    Repo.delete_all(from(a in Attempt, where: a.patch_id in ^[second.id, third.id]))
+    _attempt = new_attempt(second, 0)
+    Repo.update!(Patch.changeset(second, %{commit: "O2"}))
+
+    repo = pass_build(proj, "iniN")
+
+    assert :running == attempt_state(second)
+    assert repo.branches["trying"] == "iniO2"
+  end
 end
