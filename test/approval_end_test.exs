@@ -350,6 +350,62 @@ defmodule BorsNG.ApprovalEndTest do
     end
   end
 
+  # Runs `start`, which leads the batcher to queue the bundle, and stops the
+  # batcher at its first query of the batches table after #1's preflight has
+  # asked GitHub for #1's labels: once it has read the members to queue, and
+  # before it links them to a batch. Runs `meanwhile` in a task of its own and
+  # gives it a moment to finish, then lets the batcher go on. Returns what
+  # `meanwhile` returned.
+  defp at_bundle_queueing(proj, start, meanwhile) do
+    test = self()
+    github = Process.whereis(BorsNG.GitHub)
+    batcher = batcher(proj)
+    id = make_ref()
+    event = :persistent_term.get(:db_repo).config()[:telemetry_prefix] ++ [:query]
+
+    pause = fn _, _, metadata, _ ->
+      if self() == batcher and metadata[:source] == "batches" do
+        :telemetry.detach(id)
+        send(test, :paused)
+
+        receive do
+          :go -> :ok
+        end
+      end
+    end
+
+    hook = fn
+      :armed, {:in, {:"$gen_call", _, {:get_labels, _, {1}}}}, _ ->
+        :ok = :telemetry.attach(id, event, pause, nil)
+        :done
+
+      state, _, _ ->
+        state
+    end
+
+    :sys.install(github, {hook, :armed})
+
+    try do
+      start.()
+      assert_receive :paused, 5_000
+      task = Task.async(meanwhile)
+      done = Task.yield(task, 300)
+      send(batcher, :go)
+
+      result =
+        case done do
+          {:ok, result} -> result
+          nil -> Task.await(task, 5_000)
+        end
+
+      settle(proj)
+      result
+    after
+      :sys.remove(github, hook)
+      :telemetry.detach(id)
+    end
+  end
+
   defp poll_batcher(proj) do
     Repo.update_all(Batch, set: [last_polled: 0])
     pid = batcher(proj)
@@ -752,6 +808,34 @@ defmodule BorsNG.ApprovalEndTest do
       assert nil == queued_link(patch)
       assert nil == queued_link(second)
       assert commented?(@last_unapproved)
+    end
+
+    # `bors d-` runs outside the batcher, which reads the members, checks
+    # them and links them to a batch. Either `bors d-` discards the approval
+    # and the bundle waits, or the bundle is queued and the approval counts.
+    test "`bors d-` while the bundle is linked to its batch: what the reply says is what the queue holds",
+         %{proj: proj, patch: patch, author: delegate, reviewer: reviewer} do
+      delegate!(delegate, patch)
+      {patch, second} = bundle!(proj, patch, delegate)
+      hold_for_bundle(proj, patch, delegate)
+
+      result =
+        at_bundle_queueing(proj, fn -> say(reviewer, "bors r+", 2) end, fn ->
+          # What `bors d-` does before it replies.
+          delegates = Delegation.delegates(patch.id)
+          Permission.undelegate_patch(patch.id)
+          Delegation.approval_after_undelegation(patch, delegates)
+        end)
+
+      case result do
+        {:discarded, "pr_author"} ->
+          assert nil == queued_link(patch)
+          assert nil == queued_link(second)
+
+        :stands ->
+          assert %{reviewer: "pr_author"} = queued_link(patch)
+          assert %{reviewer: "reviewer"} = queued_link(second)
+      end
     end
 
     test "while the bundle waits for #1's statuses, then the delegation expires: it is discarded when they come",

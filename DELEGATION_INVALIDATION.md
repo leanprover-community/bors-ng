@@ -249,7 +249,12 @@ failed). The rule:
   the wait ends it when the statuses come. The check where it enters a batch
   is the fallback for the time between an expiry and the sweep, for a
   reviewer who left the project, and for any path that ends a delegation
-  with nothing said of the approval.
+  with nothing said of the approval. `bors delegate-` and the sweep run
+  outside the batcher, so they and the batcher take the patch row's lock
+  (`Patch.for_update/1`): the batcher reads a bundle's members, checks them
+  and links them to a batch in one transaction under their locks, and a
+  held approval is discarded under the lock only while it is in no batch.
+  The reply then says what the queue holds.
 - **Once in a batch (waiting or running), it stands** until it merges, a
   push cancels it, or someone says `bors r-`. If the delegation that
   authorized it then expires or is removed with `bors delegate-`, it still

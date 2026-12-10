@@ -611,20 +611,36 @@ defmodule BorsNG.Worker.Batcher do
   # and bors says so on its pull request. Returns the members as they are
   # after.
   defp drop_held_without_standing(members, repo_conn) do
-    Enum.map(members, fn member ->
+    {members, dropped} = discard_held_without_standing(members)
+    announce_dropped(repo_conn, dropped)
+    members
+  end
+
+  # The database half of `drop_held_without_standing/2`: discards, and
+  # returns the members as they are after, with each discarded member and
+  # its giver's login, for `announce_dropped/2` to tell.
+  defp discard_held_without_standing(members) do
+    Enum.map_reduce(members, [], fn member, dropped ->
       giver = Bundles.held_approver(member)
 
       if is_nil(member.bundle_reviewer) or may_approve?(giver, member) do
-        member
+        {member, dropped}
       else
         Logger.info(
           "Patch #{member.id}: #{giver.login} may no longer approve it; held approval dropped"
         )
 
         Bundles.drop_held_approval(member.id)
-        send_message(repo_conn, [member], {:held_approval_dropped, giver.login})
-        %{member | bundle_reviewer: nil, bundle_approver_id: nil}
+
+        {%{member | bundle_reviewer: nil, bundle_approver_id: nil},
+         dropped ++ [{member, giver.login}]}
       end
+    end)
+  end
+
+  defp announce_dropped(repo_conn, dropped) do
+    Enum.each(dropped, fn {member, login} ->
+      send_message(repo_conn, [member], {:held_approval_dropped, login})
     end)
   end
 
@@ -834,25 +850,46 @@ defmodule BorsNG.Worker.Batcher do
   # sweep may have discarded an approval meanwhile, outside this process,
   # saying so. It does not enter the batch, and the bundle waits for it, as
   # activation would have.
+  #
+  # The members are read under their rows' locks (`Patch.for_update/1`),
+  # checked, and linked to a batch in one transaction. `bors delegate-`
+  # discards a held approval under the same lock, and only while it is in
+  # no batch (`Delegation.approval_after_undelegation/2`): either it does
+  # first and the bundle waits, or the links do and its reply says that the
+  # approval counts.
   defp run_bundle(project, patch, members, max_batch_size) do
     repo_conn = get_repo_conn(project)
 
-    members =
-      members
-      |> Enum.map(&Repo.get!(Patch, &1.id))
-      |> drop_held_without_standing(repo_conn)
+    {:ok, {outcome, dropped}} =
+      Repo.transaction(fn ->
+        locked =
+          members
+          |> Enum.map(& &1.id)
+          |> Enum.sort()
+          |> Map.new(&{&1, Repo.one!(Patch.for_update(&1))})
 
-    case Bundles.unapproved(members) do
-      [] -> queue_bundle(project, repo_conn, members, max_batch_size)
-      pending -> announce_bundle_waiting(repo_conn, patch, pending)
+        {members, dropped} =
+          members
+          |> Enum.map(&Map.fetch!(locked, &1.id))
+          |> discard_held_without_standing()
+
+        case Bundles.unapproved(members) do
+          [] -> {{:queued, link_bundle(project, members, max_batch_size)}, dropped}
+          pending -> {{:pending, pending}, dropped}
+        end
+      end)
+
+    announce_dropped(repo_conn, dropped)
+
+    case outcome do
+      {:queued, queued} -> queue_bundle(project, repo_conn, queued)
+      {:pending, pending} -> announce_bundle_waiting(repo_conn, patch, pending)
     end
   end
 
-  # Bundle equivalent of run/3: the same queueing sequence, N patches at once.
-  # Each member's reviewer comes from its held approval. Kept separate so the
-  # single-patch path stays untouched. Changes to the sequence in either
-  # function must be mirrored in the other.
-  defp queue_bundle(project, repo_conn, members, max_batch_size) do
+  # Links the members to a batch for their branch, all or none, and returns
+  # what `queue_bundle/3` needs. Run in `run_bundle/4`'s transaction.
+  defp link_bundle(project, members, max_batch_size) do
     members = Bundles.stack_order(members)
     into_branch = hd(members).into_branch
 
@@ -871,19 +908,24 @@ defmodule BorsNG.Worker.Batcher do
 
     # All members join the batch or none do. A crash after a partial insert
     # would leave a batch that merges only part of the bundle.
-    {:ok, _} =
-      Repo.transaction(fn ->
-        Enum.each(members, fn p ->
-          %LinkPatchBatch{}
-          |> LinkPatchBatch.changeset(%{
-            batch_id: batch.id,
-            patch_id: p.id,
-            reviewer: p.bundle_reviewer
-          })
-          |> Repo.insert!()
-        end)
-      end)
+    Enum.each(members, fn p ->
+      %LinkPatchBatch{}
+      |> LinkPatchBatch.changeset(%{
+        batch_id: batch.id,
+        patch_id: p.id,
+        reviewer: p.bundle_reviewer
+      })
+      |> Repo.insert!()
+    end)
 
+    {members, into_branch, batch, is_new_batch}
+  end
+
+  # Bundle equivalent of run/3: the same queueing sequence, N patches at once.
+  # Each member's reviewer comes from its held approval. Kept separate so the
+  # single-patch path stays untouched. Changes to the sequence in either
+  # function must be mirrored in the other (`link_bundle/3` and this).
+  defp queue_bundle(project, repo_conn, {members, into_branch, batch, is_new_batch}) do
     Labeler.reconcile_queue(repo_conn, into_branch, members)
 
     Project.ping!(project.id)
