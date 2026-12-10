@@ -55,8 +55,13 @@ defmodule BorsNG.Worker.Batcher.Bundles do
   @doc """
   Record an approval on a bundled patch, under the name `reviewer` and given
   by the user whose id is `approver_id` (nil if bors does not know who gave
-  it). The approval is held until the rest of the bundle is approved.
-  Returns the updated patch.
+  it), for the pull request into `base`. The approval is held until the rest
+  of the bundle is approved. Returns the updated patch, or `:base_changed`
+  if a person has changed the pull request's base from `base` since
+  (`Patch.base?/2`): the row is read and written under its lock
+  (`Patch.for_update/1`), which a change of base takes too
+  (`Syncer.sync_patch/2`), so an approval held is one that the change of
+  base drops.
 
   A held approval is in no batch yet, so it needs its giver's standing to
   enter one, as an approval waiting to be queued does: when the bundle
@@ -74,10 +79,21 @@ defmodule BorsNG.Worker.Batcher.Bundles do
   no draft guard here or in `patch_preflight`; the backstop for both is
   `complete_batch/3`, which refuses to push a batch containing a draft.
   """
-  def hold_approval(patch, reviewer, approver_id) do
-    patch
-    |> Patch.changeset(%{bundle_reviewer: reviewer, bundle_approver_id: approver_id})
-    |> Repo.update!()
+  def hold_approval(patch, reviewer, approver_id, base) do
+    {:ok, held} =
+      Repo.transaction(fn ->
+        locked = Repo.one!(Patch.for_update(patch.id))
+
+        if is_nil(base) or Patch.base?(locked, base) do
+          locked
+          |> Patch.changeset(%{bundle_reviewer: reviewer, bundle_approver_id: approver_id})
+          |> Repo.update!()
+        else
+          :base_changed
+        end
+      end)
+
+    held
   end
 
   @doc """
