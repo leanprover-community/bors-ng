@@ -464,15 +464,30 @@ defmodule BorsNG.WebhookController do
   # changed, and dropped the approval it held for its bundle
   # (`Syncer.sync_patch/2`). Say which, and take the `delegated` label off.
   # The other paths that sync a patch end them silently.
+  #
+  # The event's own handling comes after this: the cancel of a push, a close
+  # or a draft, whose head and state the sync has stored, or the command of
+  # a review. A comment that GitHub refuses is logged, and the event is
+  # handled all the same.
   defp base_changed(project, patch, old_base, ended) do
     if :delegations in ended, do: Labeler.reconcile_delegated(patch)
 
     project.repo_xref
     |> Project.installation_connection(Repo)
-    |> GitHub.post_comment!(
+    |> GitHub.post_comment(
       patch.pr_xref,
       base_changed_message(old_base, patch.into_branch, ended)
     )
+    |> case do
+      :ok ->
+        :ok
+
+      error ->
+        Logger.warning(
+          "WebhookController: failed to say on PR ##{patch.pr_xref} what its change of base " <>
+            "ended: #{inspect(error)}"
+        )
+    end
   end
 
   @doc false
