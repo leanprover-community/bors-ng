@@ -315,7 +315,7 @@ rule, in one line:
 revocation never voids one in a batch, and blocks future approvals.** The
 checks backing these messages are
 `BorsNG.Database.Context.Delegation.approval_after_undelegation/2` and
-`standing_approval?/2`; the batcher's are `activate_given/4` and
+`standing_approval?/2`; the batcher's are `activate_given/5` and
 `drop_held_without_standing/2`.
 
 ### On close, convert-to-draft or a change of base (full wipe)
@@ -400,8 +400,9 @@ else:
 queues a stacked bundle it moves each member's base to the bundle's target
 and keeps the old one in `retargeted_from`, which a person's later change of
 base forgets. An approval given for either counts (`Patch.base?/2`), so a
-retry after a bundle's failed build still repeats its members' approvals. A
-base changed and changed back is the approval's base again.
+retry after a bundle's failed build still repeats its members' approvals,
+and one that waits for its statuses is queued when they come. A base
+changed and changed back is the approval's base again.
 
 A pull request whose base changes while it is queued is merged into the old
 base, and GitHub then shows it open against the new one. bors has always

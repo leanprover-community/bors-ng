@@ -2352,11 +2352,16 @@ defmodule BorsNG.Worker.Batcher do
   #   base ends it in favour of that approval's own wait, and says nothing.
   #   A base that bors moved for the patch's bundle ends nothing.
   #
+  # The log's last approval is for the wait's base when `armed` has that
+  # base as `Patch.is_base/2` has it: its own, or the one bors moved it from.
+  # So a retry that repeats an approval given before bors moved the base,
+  # whose wait begins with the base bors moved it to, waits on.
+  #
   # A held bundle approval is read from the row (`continue_prerun/5`), which
   # a push, an r- or a person's change of base clears.
   #
   # A giver who may no longer approve the pull request ends the wait too,
-  # when the statuses have come (`activate_given/4`).
+  # when the statuses have come (`activate_given/5`).
   defp prerun_wait(approval, armed, current) do
     armed_commit = armed.commit
     armed_base = armed.into_branch
@@ -2372,7 +2377,8 @@ defmodule BorsNG.Worker.Batcher do
       {:approved, c, _} when is_binary(c) and c != armed_commit ->
         {:ended, :approved_again}
 
-      {:approved, _, b} when is_binary(b) and is_binary(armed_base) and b != armed_base ->
+      {:approved, _, b}
+      when is_binary(b) and is_binary(armed_base) and not Patch.is_base(armed, b) ->
         {:ended, :approved_again}
 
       _ when head != armed_commit ->

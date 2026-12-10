@@ -249,13 +249,17 @@ defmodule BorsNG.ApprovalBaseTest do
 
   # Sends `poll` as its timer would, and returns the next poll that the
   # batcher sets, or nil if it sets none: whether the wait goes on.
-  defp fire_and_catch(proj, poll) do
+  defp fire_and_catch(proj, poll), do: catch_poll(proj, fn -> send(batcher(proj), poll) end)
+
+  # Runs `fun`, and returns the poll that the batcher sets meanwhile, or nil
+  # if it sets none: whether a wait begins or goes on.
+  defp catch_poll(proj, fun) do
     pid = batcher(proj)
     :erlang.trace_pattern({:erlang, :send_after, :_}, true, [:global])
     :erlang.trace(pid, true, [:call])
 
     try do
-      send(pid, poll)
+      fun.()
       settle(proj)
 
       receive do
@@ -488,6 +492,52 @@ defmodule BorsNG.ApprovalBaseTest do
       settle(proj)
 
       assert %{reviewer: "reviewer", batch: %{into_branch: "master"}} = queued_link(patch)
+    end
+
+    # The retry repeats it with the base the pull request has, the one bors
+    # moved it to, and the head's own bors.toml makes it wait.
+    test "is queued by the wait of a retry after bors itself moved the base",
+         %{proj: proj, patch: patch, reviewer: reviewer, member: member} do
+      approve_and_fail(proj, patch, reviewer)
+      bors_retargets(patch, "side", "master")
+      update_mock(&put_in(&1, [:files, @h1], %{"bors.toml" => @waiting_toml}))
+
+      poll = catch_poll(proj, fn -> say(member, "bors retry") end)
+      assert {:prerun_poll, 1, _} = poll
+      assert @waiting in comments()
+      assert nil == queued_link(patch)
+
+      set_status(@h1, %{"pr-ci" => :ok})
+      send(batcher(proj), poll)
+      settle(proj)
+
+      assert %{reviewer: "reviewer", batch: %{into_branch: "master"}} = queued_link(patch)
+    end
+
+    # An approval given again for a base that is neither of the wait's ends
+    # the wait in favour of its own.
+    test "repeated by a retry after bors moved the base: the retry's wait ends, saying nothing, once the base is moved again and approved for there",
+         %{proj: proj, patch: patch, reviewer: reviewer, member: member} do
+      approve_and_fail(proj, patch, reviewer)
+      bors_retargets(patch, "side", "master")
+      update_mock(&put_in(&1, [:files, @h1], %{"bors.toml" => @waiting_toml}))
+
+      poll = catch_poll(proj, fn -> say(member, "bors retry") end)
+      assert {:prerun_poll, 1, _} = poll
+
+      update_mock(&put_in(&1, [:branches, "other"], "oth"))
+      update_mock(&put_in(&1, [:files, "other"], %{"bors.toml" => @build_toml}))
+      retarget("master", "other")
+      say(reviewer, "bors r+")
+      settle(proj)
+      assert nil == queued_link(patch)
+
+      set_status(@h1, %{"pr-ci" => :ok})
+      said = comments()
+      assert nil == fire_and_catch(proj, poll)
+
+      assert said == comments()
+      assert nil == queued_link(patch)
     end
 
     test "is queued by its wait after bors itself moved the base",
