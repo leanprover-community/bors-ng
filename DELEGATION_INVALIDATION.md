@@ -278,6 +278,17 @@ is the delegate's approval. A held approval from before bors recorded givers
 is matched by that name as a login; one whose name is no user's login is not
 checked.
 
+While bors waits for the statuses, the approval in force is the last one
+logged, and a wait that is not that approval's ends (`prerun_wait/3`). So a
+second person's approval of the same head into the same base replaces the
+first: the first's wait ends, saying nothing, and the second's goes on. If
+that second person may no longer approve when the statuses come, nothing is
+queued, bors says so, and the pull request needs a fresh `bors r+`. The log
+records who said each command, who is the approval's giver: `bors r=` is
+logged under the person who said it, and a retry repeats an approval in its
+giver's name and is logged as a retry, which the wait passes over. A wait
+with no giver, or an approval logged with no user, is not compared.
+
 The head and the base are bound already (see
 [An approval is for a head and a base](#an-approval-is-for-a-head-and-a-base)),
 so the path gate does not run again where an approval enters a batch. What

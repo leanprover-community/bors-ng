@@ -1035,6 +1035,86 @@ defmodule BorsNG.ApprovalEndTest do
     end
   end
 
+  # While bors waits for the statuses, the approval in force is the last one
+  # logged, and a wait that is not that approval's ends.
+  describe "a wait to queue an approval, and a later approval at the same head and base" do
+    test "by another giver, who then may not approve: neither wait queues it, the later one says why, and the first says nothing",
+         %{proj: proj, patch: patch, reviewer: reviewer, author: delegate} do
+      first = approve_and_wait(proj, patch, reviewer)
+      say(reviewer, "bors r-")
+      settle(proj)
+
+      delegate!(delegate, patch)
+      later = poll_set(proj, fn -> say(delegate, "bors r+") && settle(proj) end)
+      assert {:prerun_poll, 1, _} = later
+
+      say(reviewer, "bors d-")
+      settle(proj)
+      assert [] == delegations()
+
+      set_status(@h1, %{"pr-ci" => :ok})
+      said = comments()
+      assert nil == fire(proj, first)
+      assert said == comments()
+      assert nil == queued_link(patch)
+
+      assert nil == fire(proj, later)
+      assert nil == queued_link(patch)
+      assert @giver_gone in comments()
+    end
+
+    # Both waits are for the same giver's approval: the first to poll after
+    # the statuses queues it, and the other finds it queued.
+    test "by the same giver: the first wait queues it, and the later one says it was a duplicate",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      first = approve_and_wait(proj, patch, reviewer)
+      later = poll_set(proj, fn -> say(reviewer, "bors r+") && settle(proj) end)
+      assert {:prerun_poll, 1, _} = later
+
+      set_status(@h1, %{"pr-ci" => :ok})
+      assert nil == fire(proj, first)
+      assert %{reviewer: "reviewer"} = queued_link(patch)
+      refute @duplicate in comments()
+
+      assert nil == fire(proj, later)
+      assert %{reviewer: "reviewer"} = queued_link(patch)
+      assert @duplicate in comments()
+    end
+  end
+
+  describe "a wait whose giver is the last approval's" do
+    # The retry repeats the approval in its giver's name, and is logged as a
+    # retry, which the log's last approval passes over.
+    test "a member's retry of a reviewer's approval, which waits: it queues it",
+         %{proj: proj, patch: patch, reviewer: reviewer, member: member} do
+      approve_and_fail(proj, patch, reviewer)
+      update_mock(&put_in(&1, [:files, @h1, "bors.toml"], @waiting_toml))
+
+      poll = poll_set(proj, fn -> say(member, "bors retry") && settle(proj) end)
+      assert {:prerun_poll, 1, {{"reviewer", giver}, _}} = poll
+      assert giver == reviewer.id
+
+      set_status(@h1, %{"pr-ci" => :ok})
+      assert nil == fire(proj, poll)
+
+      assert %{reviewer: "reviewer"} = queued_link(patch)
+    end
+
+    # `bors r=` names whom the batch records; the giver is who said it.
+    test "`bors r=other` by a reviewer, which waits: it queues it under the name given",
+         %{proj: proj, patch: patch, reviewer: reviewer} do
+      put_mock(h1: @waiting_toml)
+      poll = poll_set(proj, fn -> say(reviewer, "bors r=other") && settle(proj) end)
+      assert {:prerun_poll, 1, {{"other", giver}, _}} = poll
+      assert giver == reviewer.id
+
+      set_status(@h1, %{"pr-ci" => :ok})
+      assert nil == fire(proj, poll)
+
+      assert %{reviewer: "other"} = queued_link(patch)
+    end
+  end
+
   # -- C. a change of base while the approval is written -----------------------
 
   # An approval held for its bundle is for the pull request into the base it
