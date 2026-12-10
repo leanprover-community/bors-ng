@@ -240,7 +240,7 @@ defmodule BorsNG.ApprovalEndTest do
       }
     }
 
-    assert 200 == webhook("pull_request", body).status
+    handled("pull_request", body)
   end
 
   defp say(user, text, number \\ 1) do
@@ -261,6 +261,23 @@ defmodule BorsNG.ApprovalEndTest do
     build_conn()
     |> put_req_header("x-github-event", event)
     |> post("/webhook/github", body)
+  end
+
+  # Sends the event and waits for its handler. The request answers 200 if
+  # the handler finishes within the deadline, 50 ms here, and 202 if not:
+  # the handler then carries on, and this waits for it, and for nothing
+  # else, so that the test asserts what the event did.
+  defp handled(event, body) do
+    supervisor = BorsNG.WebhookController.TaskSupervisor
+    running = Task.Supervisor.children(supervisor)
+    conn = webhook(event, body)
+    assert conn.status in [200, 202]
+
+    (Task.Supervisor.children(supervisor) -- running)
+    |> Enum.map(&Process.monitor/1)
+    |> Enum.each(fn ref -> assert_receive {:DOWN, ^ref, :process, _, _}, 10_000 end)
+
+    conn
   end
 
   # -- waiting on the workers --------------------------------------------------
